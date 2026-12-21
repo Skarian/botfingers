@@ -79,11 +79,11 @@ Next, if the board is new or not flashed by botfingers yet: botfingers setup fir
 Once:
   1. Power the board (any USB charger) and run botfingers pair within 3 minutes (its pairing window).
   2. iPad: Settings > Bluetooth, pair the board when it shows.
-  3. iPad: Settings > Accessibility > Touch > AssistiveTouch on; Pointer Devices > Mouse > Custom: middle button = Open Menu.
-  4. iPad: Settings > Accessibility > Pointer Control: Automatically Hide Pointer off, Pointer Animations off.
+  3. iPad: Settings > Accessibility > Zoom on (iPadOS takes the board's touches only then). So nothing looks zoomed:
+     Zoom Region = Full Screen Zoom, Show Controller off, and if it zoomed in, double-tap with three fingers.
+  4. Landscape with the camera on the left (Home button on the right)? Set ESP32AGENT_IPAD_LANDSCAPE=left.
 Then each time:
-  5. Run any botfingers command (it starts UxPlay), then on the iPad open Control Center, tap Screen Mirroring, tap botfingers.
-  6. botfingers calibrate, on a still screen.`)
+  5. Run any botfingers command (it starts UxPlay), then on the iPad open Control Center, tap Screen Mirroring, tap botfingers.`)
 	return nil
 }
 
@@ -252,6 +252,11 @@ func setupFirmware(home string) error {
 	step("switching the board to Bluetooth input with its own AirPlay off (UxPlay is the screen)")
 	if app.Main([]string{"device", "send", `net {"mode":"off"}`}) != 0 || app.Main([]string{"device", "send", "hidmode", "ble"}) != 0 {
 		return errors.New(`could not set the board up; try again: botfingers device send net {"mode":"off"}, then botfingers device send hidmode ble`)
+	}
+	step("turning on the touch screen (the board restarts again)")
+	time.Sleep(8 * time.Second)
+	if app.Main([]string{"device", "send", "ptrmode", "touch"}) != 0 {
+		return errors.New("could not turn on the touch screen; try again: botfingers device send ptrmode touch")
 	}
 	step(`done. On the iPad: Settings > Bluetooth, forget the old board if it is listed, then pair "%s" when it shows`, boardName)
 	return nil

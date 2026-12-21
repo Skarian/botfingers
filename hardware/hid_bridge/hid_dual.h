@@ -12,6 +12,8 @@ void hid_dual_begin();  // after hid_mode_load(), before USB.begin()
 bool hid_abs();
 // Keeps the pointer for the next boot (both modes). false when NVS fails.
 bool hid_set_abs(bool on);
+// botfingers: this boot's Bluetooth input is the touch screen (`ptrmode touch`, ble_hid.h), not a mouse.
+bool hid_touch();
 
 class DualMouse {
 public:

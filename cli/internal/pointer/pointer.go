@@ -120,6 +120,8 @@ type Pointer struct {
 	// rotation is the screen's (Display.getRotation, 0-3). Android: Home is a key, not a gesture. Both may be nil.
 	Pen     func() (rotation int, ok bool)
 	Android func() bool
+	// botfingers: the pen is the board's touch screen, which also takes multi-finger gestures (touch.go). May be nil.
+	Touch func() bool
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

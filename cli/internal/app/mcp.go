@@ -52,7 +52,17 @@ var (
 			"duration_ms": map[string]any{"type": "integer", "description": "default 1000"}})},
 		{"swipe", "Swipe from x1, y1 to x2, y2 (rests at the end, so lists stop there; flick lets go while moving). To go Home use press_button HOME.", schema([]string{"x1", "y1", "x2", "y2"},
 			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp,
-				"flick": map[string]any{"type": "boolean", "description": "let go while still moving, like a quick finger flick (system gestures; default false: rest at the end)"}})},
+				"flick":   map[string]any{"type": "boolean", "description": "let go while still moving, like a quick finger flick (system gestures; default false: rest at the end)"},
+				"fingers": map[string]any{"type": "integer", "description": "touch screen only: fingers side by side (default 1; 2 pans or tilts a map, 4 or 5 switch apps on an iPad; not 3, Zoom's own)"}})},
+		// botfingers: the board's touch screen (`ptrmode touch`)
+		{"pinch", "Touch screen only: pinch round x, y. scale above 1 spreads the fingers (zoom in), below 1 brings them together (zoom out).", schema([]string{"x", "y", "scale"},
+			map[string]any{"x": numProp, "y": numProp, "scale": numProp,
+				"fingers":     map[string]any{"type": "integer", "description": "2 (default), 4 or 5"},
+				"duration_ms": map[string]any{"type": "integer", "description": "default 400"}})},
+		{"rotate", "Touch screen only: turn two fingers round x, y by degrees (clockwise; negative turns anticlockwise).", schema([]string{"x", "y", "degrees"},
+			map[string]any{"x": numProp, "y": numProp, "degrees": numProp,
+				"fingers":     map[string]any{"type": "integer", "description": "2 (default), 4 or 5"},
+				"duration_ms": map[string]any{"type": "integer", "description": "default 600"}})},
 		{"type_text", "Type text into the focused field. The board types ASCII: Chinese goes in as pinyin in pieces of up to 4 characters, each committed with its first candidate, and digits and punctuation after them (needs the pinyin keyboard). Check the field on a screenshot; for a wrong word, delete it and type it again alone with pick, then tap the right candidate. English words inside Chinese text start a pinyin composition: type them in their own call on the English keyboard.",
 			schema([]string{"text"}, map[string]any{"text": map[string]any{"type": "string"},
 				"pick": map[string]any{"type": "boolean", "description": "Chinese: leave the last piece's pinyin composing (no space), so you tap the right candidate on the screen"}})},
@@ -150,6 +160,10 @@ func (a *App) callTool(name string, args map[string]any) map[string]any {
 		req.Aim, req.Strict = name == "tap" && args["aim"] == true, name == "tap" && args["strict"] == true
 	case "swipe":
 		req.Cmd, req.Pts, req.Flick = "swipe", []float64{f("x1"), f("y1"), f("x2"), f("y2")}, args["flick"] == true
+		req.Fingers = int(f("fingers"))
+	case "pinch", "rotate": // botfingers
+		req.Cmd, req.Pts, req.Scale, req.Deg = name, []float64{f("x"), f("y")}, f("scale"), f("degrees")
+		req.Fingers, req.Ms = int(f("fingers")), int(f("duration_ms"))
 	case "type_text":
 		req.Cmd, req.Text, req.Pick = "text", s("text"), args["pick"] == true
 	case "press_key":

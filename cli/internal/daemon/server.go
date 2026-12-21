@@ -39,6 +39,9 @@ type Request struct {
 	Flick   bool      `json:"flick,omitempty"`
 	Pick    bool      `json:"pick,omitempty"`  // text with Chinese: leave the last piece composing for a candidate tap  // swipe: let go while moving (system gestures), not rest at the end
 	Count   int       `json:"count,omitempty"` // taps in a row at one point (2: double tap)
+	// botfingers: the touch screen's gestures (pinch uses Scale too)
+	Fingers int     `json:"fingers,omitempty"` // swipe, pinch, rotate: how many fingers
+	Deg     float64 `json:"deg,omitempty"`     // rotate: degrees, clockwise
 }
 
 // Response is the CLI's JSON output, as mobilecli's: {"status":"ok","data":…} or {"status":"error","error":"…"}.
@@ -194,7 +197,7 @@ func (s *Server) Do(ctx context.Context, req Request) Response {
 		return s.screenshot(ctx, c, req)
 	case "calibrate":
 		return s.calibrate(ctx, c)
-	case "tap", "longpress", "swipe", "text", "keys", "button":
+	case "tap", "longpress", "swipe", "text", "keys", "button", "pinch", "rotate":
 		return s.io(ctx, c, req)
 	case "send": // debugging: one raw board command; afterwards the pointer position is unknown
 		reply, err := c.Send(ctx, req.Text)

@@ -2,6 +2,7 @@
 #include "hid_mode.h"
 #include <Preferences.h>
 #include "src/hid/ptr_mode.h"
+#include "hid_dual.h"
 
 static bool bleMode, changed;
 
@@ -20,8 +21,9 @@ void hid_mode_load() {
   // announced with Service Changed, as a `hidmode` switch is, so the phone reads it again.
   if (bleMode) {
     int last = p.isKey("blemap") ? p.getUChar("blemap") : -1;  // isKey: no NVS error log
-    if (ptr_mode_map_changed(last, abs)) changed = true;
-    if (last != (abs ? 1 : 0)) p.putUChar("blemap", abs ? 1 : 0);
+    int map = ptr_mode_map(abs, hid_touch());
+    if (ptr_mode_map_changed(last, map)) changed = true;
+    if (last != map) p.putUChar("blemap", map);
   }
   p.end();
 }
@@ -34,6 +36,14 @@ bool hid_abs_save(bool on) {
   Preferences p;
   if (!p.begin("hid", false)) return false;
   bool ok = p.putBool("abs", on) == 1;
+  p.end();
+  return ok;
+}
+
+bool hid_touch_save(bool on) {
+  Preferences p;
+  if (!p.begin("hid", false)) return false;
+  bool ok = p.putBool("touch", on) == 1;
   p.end();
   return ok;
 }

@@ -16,7 +16,8 @@ bool hid_mode_save(bool ble);  // takes effect at the next boot
 // The pointer, USB and Bluetooth alike: absolute (screen fractions, flash.sh --abs before) or relative (calibrated; the default), read at boot by
 // hid_dual.cpp (before NVS is otherwise open), so it takes effect at the next boot too.
 bool hid_abs_save(bool on);
-bool hid_abs_boot();  // the pointer this boot's mice were built with (hid_dual.cpp), in either mode
+bool hid_abs_boot();
+bool hid_touch_save(bool on);  // botfingers: `ptrmode touch` (Bluetooth mode), at the next boot  // the pointer this boot's mice were built with (hid_dual.cpp), in either mode
 #elif defined(HID_TRANSPORT_BLE)
 inline bool hid_ble() { return true; }
 #else

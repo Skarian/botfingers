@@ -61,8 +61,8 @@ func (c *Conn) phoneUp() bool {
 // pen: taps go to the board's absolute pen (the app's touch mode), with the screen's rotation. The mouse
 // fallback (old kernels, the app's mouse mode) is calibrated and aimed like the iPhone's pointer.
 func (c *Conn) pen() (int, bool) {
-	if c.ipadAbsolute() { // botfingers: an iPad with the board's absolute mouse (ipad.go)
-		return 0, true
+	if rot, ok := c.ipadAbsolute(); ok { // botfingers: an iPad with the board's absolute mouse or touch screen (ipad.go)
+		return rot, true
 	}
 	if !c.android() {
 		return 0, false

@@ -10,6 +10,7 @@
 #include "nimble/nimble/host/include/host/ble_hs.h"
 #include "USBHIDKeyboard.h"
 #include "tusb.h"
+#include "src/hid/touch_report.h"
 
 static NimBLEHIDDevice *hidDevice;
 static NimBLECharacteristic *inputs[3];
@@ -33,9 +34,23 @@ static size_t mouseReport() { return absMouse ? 6 : 5; }
 void ble_hid_use_absolute(bool on) { absMouse = on; }
 bool ble_hid_absolute() { return absMouse; }
 
+// botfingers: the touch screen (ble_hid_use_touch) in place of the mouse, under report ID 1 (src/hid/touch_report.h).
+// The mouse calls drive finger 0: moveTo/move set where it is, press puts it down, release lifts it, so `abs`,
+// `press`, `release`, `press_for` and `click` work as with the absolute mouse. ble_touch_frame moves several.
+static bool touchMode;
+static touch_contact contacts[TOUCH_FINGERS];
+static const int TOUCH_LIFT_MS = 12;  // between the report that lifts the contacts and the empty one
+void ble_hid_use_touch(bool on) { touchMode = on; }
+bool ble_hid_touch() { return touchMode; }
+
 static void resetReports() {
   uint8_t zero[8] = {};
-  inputs[0]->setValue(zero, mouseReport());
+  if (touchMode) {
+    uint8_t none[TOUCH_REPORT_LEN] = {};
+    inputs[0]->setValue(none, sizeof none);
+  } else {
+    inputs[0]->setValue(zero, mouseReport());
+  }
   inputs[1]->setValue(zero, 8);
   inputs[2]->setValue(zero, 2);
 }
@@ -69,7 +84,32 @@ void ble_hid_begin(NimBLEServer *server) {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(2)),
     TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(3))
   };
-  if (absMouse) hid->setReportMap(absMap, sizeof absMap);
+  // botfingers: a touch screen of TOUCH_FINGERS contacts (src/hid/touch_report.h), X and Y 0-32767 over a
+  // portrait screen about 17.8 x 24.7 cm (iPad Air 4; iPadOS takes the shape from the screen, not from these).
+#define TOUCH_FINGER                                                    \
+    0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,  /* Digitizers, Finger, Logical */ \
+    0x09, 0x42, 0x09, 0x32, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02, /* Tip Switch, In Range */ \
+    0x95, 0x06, 0x81, 0x03,              /* padding */                  \
+    0x09, 0x51, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, /* Contact Identifier */ \
+    0x05, 0x01, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x55, 0x0E, 0x65, 0x11, /* 16 bits, 0-32767, cm / 100 */ \
+    0x09, 0x30, 0x46, 0xF4, 0x06, 0x81, 0x02, /* X over 17.8 cm */      \
+    0x09, 0x31, 0x46, 0xA6, 0x09, 0x81, 0x02, /* Y over 24.7 cm */      \
+    0x55, 0x00, 0x65, 0x00, 0x45, 0x00,  /* units off again */          \
+    0xC0
+  static uint8_t touchMap[] = {
+    0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,  // Digitizers, Touch Screen, Application
+    0x85, 0x01,                          //   report ID 1, as the mouse's
+    TOUCH_FINGER, TOUCH_FINGER, TOUCH_FINGER, TOUCH_FINGER, TOUCH_FINGER,
+    0x05, 0x0D, 0x09, 0x54, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,  // Contact Count
+    0x09, 0x55, 0x25, TOUCH_FINGERS, 0xB1, 0x02,                             // Contact Count Maximum (feature)
+    0xC0,
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(2)),
+    TUD_HID_REPORT_DESC_CONSUMER(HID_REPORT_ID(3))
+  };
+#undef TOUCH_FINGER
+  static_assert(sizeof touchMap <= 512, "a BLE report map is at most 512 bytes");
+  if (touchMode) hid->setReportMap(touchMap, sizeof touchMap);
+  else if (absMouse) hid->setReportMap(absMap, sizeof absMap);
   else hid->setReportMap(relMap, sizeof relMap);
   hid->setManufacturer("ESP32 iPhone Agent");
   hid->setPnp(2, MANINA_USB_VID, MANINA_USB_PID, 0x0101);  // usb_id.h
@@ -78,6 +118,7 @@ void ble_hid_begin(NimBLEServer *server) {
   resetReports();
   inputs[0]->setCallbacks(&hidSubscription);
   hid->getOutputReport(2)->setValue(uint8_t(0));
+  if (touchMode) hid->getFeatureReport(1)->setValue(uint8_t(TOUCH_FINGERS));
   // Let the board supply the battery level; a board without a battery reports zero.
   hid->setBatteryLevel(board_battery_percent());
   batteryAt = millis();
@@ -109,6 +150,7 @@ bool ble_hid_command_begin(uint32_t session) {
   if (lastGeneration != session) {
     mouseButtons = 0;
     memset(keys, 0, sizeof keys);
+    memset(contacts, 0, sizeof contacts);
     releasePending = false;
     lastGeneration = session;
   }
@@ -170,11 +212,12 @@ void ble_hid_poll(bool timedHold) {
     batteryAt = now;
   }
   // An explicit press_for has its own deadline. Unbounded idle presses still expire after five seconds.
-  if (ble_hid_ready() && (releasePending || (!timedHold && mouseButtons && now - lastReportAt >= 5000))) {
+  if (ble_hid_ready() && (releasePending || (!timedHold && ble_hid_touching() && now - lastReportAt >= 5000))) {
     if (!ble_hid_command_begin(lastGeneration)) return;
     uint8_t zero[8] = {};
     uint8_t up[] = {0, (uint8_t)absX, (uint8_t)(absX >> 8), (uint8_t)absY, (uint8_t)(absY >> 8), 0};  // stays put
-    if (absMouse) send(0, up, sizeof up);
+    if (touchMode) ble_touch_lift();
+    else if (absMouse) send(0, up, sizeof up);
     else send(0, zero, 5);
     send(1, zero, 8);
     send(2, zero, 2);
@@ -191,12 +234,63 @@ void ble_hid_poll(bool timedHold) {
   }
 }
 
+// botfingers: the touch screen's reports (ble_hid_use_touch)
+static void touchReport() {
+  uint8_t r[TOUCH_REPORT_LEN];
+  touch_encode(r, contacts);
+  send(0, r, sizeof r);
+}
+bool ble_hid_touching() {
+  if (!touchMode) return mouseButtons != 0;
+  for (auto &c : contacts) if (c.tip) return true;
+  return false;
+}
+// Each finger's position; on: it touches (down, or moved while down), off: lifted. A finger going up is reported
+// lifted where it was, then the contact count drops once every finger is up.
+void ble_touch_frame(const bool *on, const uint16_t *x, const uint16_t *y) {
+  bool up = false, any = false;
+  for (int i = 0; i < TOUCH_FINGERS; i++) {
+    touch_contact &c = contacts[i];
+    if (on[i]) {
+      c = {1, 1, x[i], y[i]};
+      any = true;
+    } else if (c.tip) {
+      c.tip = 0;
+      up = true;
+    }
+  }
+  if (!up && !any) return;
+  touchReport();
+  if (!up) return;
+  for (auto &c : contacts) if (!c.tip) c.on = 0;
+  if (any) return;
+  delay(TOUCH_LIFT_MS);
+  touchReport();
+}
+void ble_touch_lift() {
+  bool on[TOUCH_FINGERS] = {};
+  uint16_t z[TOUCH_FINGERS] = {};
+  ble_touch_frame(on, z, z);
+  if (failed) return;
+  memset(contacts, 0, sizeof contacts);
+  touchReport();  // nothing touching, whatever was lost before
+}
+static void fingerZero() {
+  bool on[TOUCH_FINGERS] = {mouseButtons != 0};
+  uint16_t x[TOUCH_FINGERS] = {absX}, y[TOUCH_FINGERS] = {absY};
+  ble_touch_frame(on, x, y);
+}
+
 static void absReport(int8_t wheel) {
+  if (touchMode) {
+    if (mouseButtons || contacts[0].tip) fingerZero();  // a finger up stays put until it goes down
+    return;
+  }
   uint8_t r[] = {mouseButtons, (uint8_t)absX, (uint8_t)(absX >> 8), (uint8_t)absY, (uint8_t)(absY >> 8), (uint8_t)wheel};
   send(0, r, sizeof r);
 }
 void BleHidMouse::move(int8_t x, int8_t y, int8_t wheel, int8_t pan) {
-  if (!absMouse) {
+  if (!absMouse && !touchMode) {
     int8_t report[] = {static_cast<int8_t>(mouseButtons), x, y, wheel, pan};
     return send(0, report, sizeof report);
   }
@@ -223,9 +317,16 @@ void BleHidMouse::glideTo(long x, long y, int step, int ms) {
     delay(ms);
   }
 }
-bool BleHidMouse::held() const { return mouseButtons != 0; }
+bool BleHidMouse::held() const { return ble_hid_touching(); }
 void BleHidMouse::press(uint8_t buttons) { mouseButtons |= buttons; move(0, 0); }
-void BleHidMouse::release(uint8_t buttons) { mouseButtons &= ~buttons; move(0, 0); }
+void BleHidMouse::release(uint8_t buttons) {
+  mouseButtons &= ~buttons;
+  if (touchMode && !mouseButtons) {  // every finger up, also the ones a gesture left down (`reset`, the arbiter)
+    if (ble_hid_touching()) ble_touch_lift();
+    return;
+  }
+  move(0, 0);
+}
 
 void BleHidKeyboard::press(uint8_t key) {
   if (!hid_key_press(keys, key, KeyboardLayout_en_US)) { failed = true; return; }

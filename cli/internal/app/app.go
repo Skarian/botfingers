@@ -240,16 +240,30 @@ func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 	strict := fs.Bool("strict", false, "with --aim: don't tap when the pointer isn't found (default: tap at the calibrated position)")
 	ms := fs.Int("duration", 1000, "long press, ms")
 	count := fs.Int("count", 1, "taps in a row at the point (2: double tap)")
+	fingers := fs.Int("fingers", 0, "touch screen: swipe, pinch or rotate with this many fingers")                // botfingers
+	scale := fs.Float64("scale", 0, "pinch: above 1 spreads the fingers (zoom in), below 1 brings them together") // botfingers
+	deg := fs.Float64("degrees", 0, "rotate: degrees, clockwise")                                                 // botfingers
 	pos, err := parse(fs, args)
 	if err != nil {
 		return a.fail(err)
 	}
 	if len(pos) == 0 {
-		return a.fail(errors.New("usage: esp32agent io tap|longpress|swipe|text|keys|button ..."))
+		return a.fail(errors.New("usage: esp32agent io tap|longpress|swipe|pinch|rotate|text|keys|button ..."))
 	}
 	sub, arg := pos[0], strings.Join(pos[1:], " ")
 	req := daemon.Request{Cmd: sub, Device: *dev, Aim: *aim, Strict: *strict, Flick: *flick, Pick: *pick, Ms: *ms, Count: *count, Text: arg}
+	req.Fingers, req.Scale, req.Deg = *fingers, *scale, *deg
 	switch sub {
+	case "pinch", "rotate": // botfingers: the touch screen
+		req.Ms = 0 // their own default, unless --duration is given
+		fs.Visit(func(fl *flag.Flag) {
+			if fl.Name == "duration" {
+				req.Ms = *ms
+			}
+		})
+		if req.Pts, err = coords(arg, 2); err != nil {
+			return a.fail(err)
+		}
 	case "tap", "longpress", "swipe":
 		n := 2
 		if sub == "swipe" {

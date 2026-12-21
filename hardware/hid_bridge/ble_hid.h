@@ -7,6 +7,15 @@ class NimBLEServer;
 // ble_hid_begin (the report map is fixed then). Off for the BLE-only images; the USB+BLE image follows `ptrmode`.
 void ble_hid_use_absolute(bool on);
 bool ble_hid_absolute();
+// botfingers: the touch screen in place of the mouse (`ptrmode touch`), before ble_hid_begin like the above.
+void ble_hid_use_touch(bool on);
+bool ble_hid_touch();
+// A finger or button is down (the idle release after 5 s, `abs` gliding).
+bool ble_hid_touching();
+// One report with each of TOUCH_FINGERS fingers down at x, y (on) or lifted (src/hid/touch_report.h); lifting the
+// last finger sends the empty report after it too.
+void ble_touch_frame(const bool *on, const uint16_t *x, const uint16_t *y);
+void ble_touch_lift();  // every finger up
 void ble_hid_begin(NimBLEServer *server);
 void ble_hid_disconnected(uint16_t handle);
 bool ble_hid_ready();

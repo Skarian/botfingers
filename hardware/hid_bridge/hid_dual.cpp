@@ -34,6 +34,15 @@ static bool bleAtBoot() {
   nvs_close(h);
   return ble == 1;
 }
+// botfingers: the touch screen (`ptrmode touch`, "touch" key): Bluetooth mode only, in place of the mouse.
+static bool touchAtBoot() {
+  nvs_handle_t h;
+  uint8_t on = 0;
+  if (nvs_flash_init() != ESP_OK || nvs_open("hid", NVS_READONLY, &h) != ESP_OK) return false;
+  nvs_get_u8(h, "touch", &on);
+  nvs_close(h);
+  return on == 1;
+}
 static bool absAtBoot() {
   nvs_handle_t h;
   uint8_t on = 1, ble = 0;
@@ -53,12 +62,12 @@ static AbsMouse *absDev;
 static USBHIDKeyboard *usbKeyboardDev;
 static USBHIDConsumerControl *usbConsumerDev;
 static bool bleBoot;  // BLE mode at boot: no USB HID interface (absDev stays null, so hid_abs() is the BLE mouse's kind below)
-static bool bleAbs;
+static bool bleAbs, bleTouch;
 static struct PickDevices {
   PickDevices() {
     bool abs = absAtBoot();
     bleBoot = bleAtBoot();
-    if (bleBoot) { bleAbs = abs; return; }
+    if (bleBoot) { bleAbs = abs; bleTouch = touchAtBoot(); return; }
     if (abs) absDev = new (absStore) AbsMouse();
     else relDev = new (relStore) USBHIDMouse();
     usbKeyboardDev = new (kbdStore) USBHIDKeyboard();  // after the mouse: the standard build's order
@@ -78,6 +87,7 @@ void hid_dual_begin() {
   if (usbKeyboardDev) usbKeyboardDev->begin();
   if (usbConsumerDev) usbConsumerDev->begin();
   ble_hid_use_absolute(hid_abs());  // before ble_begin(): the Bluetooth mouse is the same kind
+  ble_hid_use_touch(hid_touch());
   if (hid_ble() || bleBoot) return;
   usbMouse = relDev;  // nullptr with the absolute mouse: the calls below go to absDev
   usbKeyboard = usbKeyboardDev;
@@ -89,6 +99,7 @@ bool hid_abs() { return absDev != nullptr || bleAbs; }  // either mode: the USB 
 bool hid_abs_boot() { return hid_abs(); }  // hid_mode_load: before hid_dual_begin
 
 bool hid_set_abs(bool on) { return hid_abs_save(on); }
+bool hid_touch() { return bleTouch; }
 
 void DualMouse::move(int8_t x, int8_t y, int8_t wheel, int8_t pan) {
   if (usbInput() && absDev) absDev->move(x, y, wheel, pan);  // emulated: `home`, `move` and the scroll wheel still work

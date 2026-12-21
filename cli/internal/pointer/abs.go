@@ -55,6 +55,9 @@ func (p *Pointer) penTap(ctx context.Context, x, y float64, rot, count int) erro
 
 // penDrag: down at the first point, glide through the rest with the pen pressed, up.
 func (p *Pointer) penDrag(ctx context.Context, pts []Point, hold bool, rot int) error {
+	if p.touchOn() { // botfingers: the whole stroke in one command, timed on the board (touch.go)
+		return p.touchDrag(ctx, pts, hold)
+	}
 	if err := p.send(ctx, "abs %d %d", absX(pts[0].X, pts[0].Y, rot), absY(pts[0].X, pts[0].Y, rot)); err != nil {
 		return err
 	}

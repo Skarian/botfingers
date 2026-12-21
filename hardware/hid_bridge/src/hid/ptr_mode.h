@@ -15,6 +15,8 @@ static inline bool ptr_mode_abs_at_boot(bool saved, bool abs, bool ble) {
 // BLE mode: the report map the phone last read ("blemap", -1 none) is not this boot's: send Service Changed.
 // None yet is the first BLE boot on this firmware: the map is the one the phone paired with, or a `hidmode` switch
 // already asks for the indication.
-static inline bool ptr_mode_map_changed(int last, bool abs) {
-  return last >= 0 && last != (abs ? 1 : 0);
+// The maps: 0 the relative mouse, 1 the absolute one, 2 botfingers' touch screen (in place of either).
+static inline int ptr_mode_map(bool abs, bool touch) { return touch ? 2 : abs ? 1 : 0; }
+static inline bool ptr_mode_map_changed(int last, int map) {
+  return last >= 0 && last != map;
 }

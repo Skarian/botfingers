@@ -191,6 +191,7 @@ func (c *Conn) pointer(dir string) *pointer.Pointer {
 		p.Log = func(s string) { log.Printf("%s: %s", c.ID, s) }
 		p.BoardPace = c.boardPace
 		p.Pen, p.Android = c.pen, c.android
+		p.Touch = c.touchScreen // botfingers (ipad.go)
 		switch {
 		case phone == "" || p.Span != nil:
 		case old != nil && c.phone == "" && old.Span != nil: // calibrated before the phone was known: this one's
@@ -344,7 +345,16 @@ func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 		case "swipe":
 			x1, y1 := pt(0)
 			x2, y2 := pt(2)
+			if req.Fingers > 1 { // botfingers: the touch screen (pointer/touch.go)
+				return p.MultiSwipe(ctx, x1, y1, x2, y2, req.Fingers, !req.Flick, w, h)
+			}
 			return p.Swipe(ctx, x1, y1, x2, y2, !req.Flick)
+		case "pinch": // botfingers: the touch screen's multi-finger gestures (pointer/touch.go)
+			x, y := pt(0)
+			return p.Pinch(ctx, x, y, req.Scale, req.Fingers, req.Ms, w, h)
+		case "rotate":
+			x, y := pt(0)
+			return p.Rotate(ctx, x, y, req.Deg, req.Fingers, req.Ms, w, h)
 		}
 		return nil
 	}()
@@ -358,6 +368,8 @@ func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 	out := map[string]any{"message": req.Cmd + " done"}
 	_, pen := c.pen()
 	switch {
+	case pen && c.touchScreen() && len(req.Pts) > 0: // botfingers: the gestures with a point
+		out["message"], out["pen"] = req.Cmd+" done (touch screen: it lands where it points)", true
 	case pen && (req.Cmd == "tap" || req.Cmd == "longpress" || req.Cmd == "swipe"):
 		out["message"], out["pen"] = req.Cmd+" done (Android pen: it lands where it points)", true
 	// #194: say whether anything checked where it landed. "<cmd> done" stays first: scripts match it.

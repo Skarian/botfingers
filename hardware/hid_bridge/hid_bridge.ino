@@ -8,6 +8,10 @@
 //   build; 0-32767 across the screen; `home` and `move` still work)
 //   scroll <v> <h> | type <ascii text> | key <combo, e.g. cmd+h, enter>
 //   homescreen (the consumer-control Home key, "AC Home": iOS goes to the Home Screen, like a keyboard's home key)
+//   botfingers, with `ptrmode touch` (Bluetooth: a touch screen in place of the mouse; iPadOS needs Accessibility >
+//   Zoom on): `abs` sets where finger 1 is, press/release/click/press_for put it down and lift it there;
+//   touch <ms> <n> <x y> * n [<x y> * n ...] (n fingers through keyframes over ms, then lifted; one keyframe: held
+//   there for ms) | lift; coordinates 0-32767 in the screen's natural (portrait) orientation; homescreen sends Menu
 
 #include <esp_task_wdt.h>
 #include <esp_mac.h>
@@ -40,6 +44,7 @@
 #include "diag.h"
 #include "board_support.h"
 #include "hid_mode.h"
+#include "src/hid/touch_report.h"
 #include <Preferences.h>
 #ifdef HID_TRANSPORT_BLE
 #include "ble_hid.h"
@@ -84,7 +89,7 @@ const uint16_t AC_HOME = 0x0223;  // HID consumer page: AC Home
 #if ABS_POINTER
 static bool absPointer() { return true; }
 #elif defined(HID_DUAL)
-static bool absPointer() { return hid_abs(); }  // `ptrmode abs`, either mode
+static bool absPointer() { return hid_abs() || hid_touch(); }  // `ptrmode abs`, either mode; botfingers: or touch
 #else
 static bool absPointer() { return false; }
 #endif
@@ -187,6 +192,10 @@ static uint32_t holdSession;  // A timed release belongs to the phone that recei
 #endif
 const long HOLD_MAX_MS = 60000;
 
+#ifdef HID_DUAL
+static bool touchCommand(const String &cmd, const String &arg, String &reply);
+#endif
+
 String run(const String &line) {
   int sp = line.indexOf(' ');
   String cmd = sp < 0 ? line : line.substring(0, sp);
@@ -215,6 +224,12 @@ String run(const String &line) {
     holdUntil = 0;
     return "ok";
   }
+#ifdef HID_DUAL
+  if (hid_touch()) {  // botfingers: the touch screen's own commands (touchCommand)
+    String reply;
+    if (touchCommand(cmd, arg, reply)) return reply;
+  }
+#endif
   if (cmd == "home") {  // slam the pointer into the top-left corner: left first, then up along the left edge,
     // so it never rides the top edge from the right (that opened Control Center, 2026-11-06)
     // `home [MS [UP]]`: another report interval (1-30 ms) or number of reports up. The app tunes UP per iPad
@@ -243,7 +258,10 @@ String run(const String &line) {
       mouse.glideTo(a, b, step, STEP_MS);
     } else {
       mouse.moveTo(a, b);
-      delay(ABS_SETTLE_MS);
+#ifdef HID_DUAL
+      if (!hid_touch())  // botfingers: a finger goes down where it is told; no pointer to settle
+#endif
+        delay(ABS_SETTLE_MS);
     }
     return "ok";
   }
@@ -286,6 +304,73 @@ String run(const String &line) {
   }
   return "err unknown command";
 }
+
+#ifdef HID_DUAL
+// botfingers: the touch screen (`ptrmode touch`, ble_hid.h). true: cmd was one of its commands, reply says how it went.
+const int TOUCH_STEP_MS = 12;      // between the reports of a moving gesture (about the Bluetooth link's own pace)
+const int TOUCH_TAP_MS = 45;       // a held keyframe is down at least this long, so it is a tap
+const long TOUCH_MAX_MS = 10000;
+const int TOUCH_KEYFRAMES = 16;
+static bool touchCommand(const String &cmd, const String &arg, String &reply) {
+  if (cmd == "homescreen") {  // over Bluetooth iPadOS takes the consumer Menu key as Home (AC Home it ignores)
+    consumer.press(0x0040);
+    delay(40);
+    consumer.release();
+    reply = "ok";
+    return true;
+  }
+  if (cmd == "scroll") { reply = "err touch screen: swipe instead of scrolling"; return true; }
+  if (cmd == "lift") { mouse.release(0xff); holdUntil = 0; reply = "ok"; return true; }
+  if (cmd != "touch") return false;
+  const char *usage = "err usage: touch MS N X Y [X Y]... (N fingers, 1-5; keyframes of N points, 0-32767; MS 0-10000)";
+  static long v[TOUCH_FINGERS * 2 * TOUCH_KEYFRAMES];
+  const char *p = arg.c_str();
+  char *e;
+  long ms = strtol(p, &e, 10), n;
+  if (e == p) { reply = usage; return true; }
+  p = e;
+  n = strtol(p, &e, 10);
+  if (e == p) { reply = usage; return true; }
+  p = e;
+  int count = 0;
+  for (; count < (int)(sizeof v / sizeof *v); count++) {
+    v[count] = strtol(p, &e, 10);
+    if (e == p) break;
+    p = e;
+  }
+  while (*p == ' ') p++;
+  if (*p || n < 1 || n > TOUCH_FINGERS || !count || count % (2 * n) || ms < 0 || ms > TOUCH_MAX_MS) {
+    reply = usage;
+    return true;
+  }
+  int k = count / (2 * n);
+  int steps = k > 1 ? max<long>(ms / TOUCH_STEP_MS, k - 1) : 0;
+  bool on[TOUCH_FINGERS] = {};
+  uint16_t x[TOUCH_FINGERS] = {}, y[TOUCH_FINGERS] = {};
+  mouse.release(0xff);  // a finger `press` left down
+  holdUntil = 0;
+  uint32_t start = millis();
+  for (int s = 0; s <= steps; s++) {
+    for (int f = 0; f < n; f++) {
+      on[f] = true;
+      touch_path_at(v, n, k, s, steps, f, &x[f], &y[f]);
+    }
+    ble_touch_frame(on, x, y);
+    if (!ble_hid_command_ok()) { reply = "err Bluetooth HID report failed"; return true; }
+    esp_task_wdt_reset();
+    // the next step on time (the reports wait for the link, so no fixed delay); one keyframe: held for ms
+    if (s == steps && steps) break;
+    uint32_t due = start + (steps ? (uint32_t)(ms * (s + 1) / steps) : (uint32_t)max<long>(ms, TOUCH_TAP_MS));
+    for (int32_t left; (left = (int32_t)(due - millis())) > 0;) {
+      delay(min<int32_t>(left, 100));
+      esp_task_wdt_reset();
+    }
+  }
+  ble_touch_lift();
+  reply = "ok";
+  return true;
+}
+#endif
 
 // One `type` command. keyboard.print blocked loop() for the whole string and the 8 s task watchdog
 // only runs at the top of loop(), so a long text rebooted the board (BLE, hotspot and mirroring dropped).
@@ -450,12 +535,13 @@ String board(const String &line, const String &id, char who) {
   bool usbLink = who == FROM_CLI && cli_slot() == CLI_USB_SLOT;
   if (usbLink && !hid_ble() &&
       (cmd == "move" || cmd == "click" || cmd == "press" || cmd == "release" || cmd == "abs" || cmd == "home" ||
-       cmd == "homescreen" || cmd == "flick" || cmd == "scroll" || cmd == "type" || cmd == "key"))
+       cmd == "homescreen" || cmd == "flick" || cmd == "scroll" || cmd == "type" || cmd == "key" || cmd == "touch" ||
+       cmd == "lift"))
     return "err switch the board to Bluetooth input first (hidmode ble)";
   // The CLI must not change what the app relies on: the mirroring format, the radio, the pairing.
   if (who == FROM_CLI && (cmd == "app" || cmd == "log" || cmd == "unpair" || cmd == "res" || cmd == "fps" ||
-                          cmd == "txpower" || cmd == "coex" || (cmd == "hidmode" && !(usbLink && arg == "ble")) ||
-                          cmd == "ptrmode"))
+                          cmd == "txpower" || cmd == "coex" || (cmd == "hidmode" && !(usbLink && arg == "ble"))))
+    // botfingers: `ptrmode` from the CLI too: with no app, `botfingers setup firmware` turns the touch screen on
     return "err not available from the CLI";
   if (cmd == "net" && who == FROM_CLI) {  // the board's Wi-Fi for the CLI's link (docs/cli-protocol.md, "Wi-Fi link")
     if (arg.length()) {
@@ -567,12 +653,15 @@ String board(const String &line, const String &id, char who) {
   // (only one of the two mice can be in the USB descriptor, hid_dual.cpp; the Bluetooth report map is fixed at
   // boot too); the same one answers at once. A USB setting: BLE mode is always relative (src/hid/ptr_mode.h).
   // Both need AssistiveTouch on.
+  // botfingers: `ptrmode touch`, Bluetooth mode only: a touch screen in place of the mouse (ble_hid.h).
   if (cmd == "ptrmode") {
-    if (!arg.length()) return String("ok ") + (hid_abs() ? "abs" : "rel");
-    if (arg != "abs" && arg != "rel") return "err usage: ptrmode [abs|rel]";
+    if (!arg.length()) return String("ok ") + (hid_touch() ? "touch" : hid_abs() ? "abs" : "rel");
+    if (arg != "abs" && arg != "rel" && arg != "touch") return "err usage: ptrmode [abs|rel|touch]";
+    if (arg == "touch" && !hid_ble()) return "err the touch screen is Bluetooth only: hidmode ble first";
     if (hid_ble() && arg == "abs") return "err the absolute pointer is USB only for now: over Bluetooth it can leave the screen stuck (issue #203)";
-    if ((arg == "abs") == hid_abs()) return "ok " + arg;
-    if (!hid_set_abs(arg == "abs")) return "err could not save the pointer mode";
+    if ((arg == "touch") == hid_touch() && (arg == "touch" || (arg == "abs") == hid_abs())) return "ok " + arg;
+    if (!hid_touch_save(arg == "touch") || (arg != "touch" && !hid_set_abs(arg == "abs")))
+      return "err could not save the pointer mode";
     restartAt = (millis() + 500) | 1;
     return "ok " + arg + ", restarting";
   }
@@ -626,7 +715,7 @@ String statusJson(bool full, char who) {
 #endif
 #ifdef HID_DUAL
   snprintf(s + len - 1, sizeof s - len + 1, ",\"hidm\":\"%s\",\"ptr\":\"%s\"}", hid_ble() ? "ble" : "usb",
-           hid_abs() ? "abs" : "rel");
+           hid_touch() ? "touch" : hid_abs() ? "abs" : "rel");
   len = strlen(s);
 #endif
   snprintf(s + len - 1, sizeof s - len + 1, ",\"owner\":\"%s\"}", owner);
@@ -656,7 +745,7 @@ String statusJson(bool full, char who) {
   // Required too: a status read returns this same compact object, so without it an app that never saw the full
   // one took a dual board in USB mode for a USB-only board (no Input switch, wrong setup advice).
   snprintf(s + strlen(s), sizeof s - strlen(s), ",\"hidm\":\"%s\",\"ptr\":\"%s\"", hid_ble() ? "ble" : "usb",
-           hid_abs() ? "abs" : "rel");
+           hid_touch() ? "touch" : hid_abs() ? "abs" : "rel");
 #endif
   if (who == FROM_CLI)
     snprintf(s + strlen(s), sizeof s - strlen(s), ",\"busy\":%d,\"ip\":\"%s\"", app, net_ip().c_str());
