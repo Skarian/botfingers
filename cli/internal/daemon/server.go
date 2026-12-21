@@ -42,6 +42,8 @@ type Request struct {
 	// botfingers: the touch screen's gestures (pinch uses Scale too)
 	Fingers int     `json:"fingers,omitempty"` // swipe, pinch, rotate: how many fingers
 	Deg     float64 `json:"deg,omitempty"`     // rotate: degrees, clockwise
+	Hold    int     `json:"hold_ms,omitempty"` // drag: a long press first (ms), to pick a thing up
+	Keep    bool    `json:"keep,omitempty"`    // drag: leave the finger down at the end (lift lets go)
 }
 
 // Response is the CLI's JSON output, as mobilecli's: {"status":"ok","data":…} or {"status":"error","error":"…"}.
@@ -77,6 +79,7 @@ type Server struct {
 
 func (s *Server) Serve(l net.Listener) error {
 	s.conns, s.last, s.stop = map[string]*Conn{}, time.Now(), make(chan struct{})
+	loadLandscape(s.Dir) // botfingers
 	if s.ScanTime == 0 {
 		s.ScanTime = 4 * time.Second
 	}
@@ -197,8 +200,12 @@ func (s *Server) Do(ctx context.Context, req Request) Response {
 		return s.screenshot(ctx, c, req)
 	case "calibrate":
 		return s.calibrate(ctx, c)
-	case "tap", "longpress", "swipe", "text", "keys", "button", "pinch", "rotate":
+	case "tap", "longpress", "swipe", "text", "keys", "button", "pinch", "rotate", "drag", "lift":
 		return s.io(ctx, c, req)
+	case "scrollcapture": // botfingers (scroll.go)
+		return s.scrollCapture(ctx, c, req)
+	case "orient":
+		return s.orient(ctx, c)
 	case "send": // debugging: one raw board command; afterwards the pointer position is unknown
 		reply, err := c.Send(ctx, req.Text)
 		c.pointer(s.Dir).Forget()

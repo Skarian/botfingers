@@ -1,6 +1,13 @@
 package daemon
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+)
 
 // botfingers: an iPad (ESP32AGENT_IPAD) with the board on an absolute input takes the absolute path the CLI has for
 // Android's pen: `abs X Y` in 0-32767, then click, press or release there. No homing, calibration or aiming.
@@ -27,15 +34,41 @@ func (c *Conn) ipadAbsolute() (int, bool) {
 
 // touchScreen: the board is botfingers' Bluetooth touch screen, which also takes multi-finger `touch` gestures.
 func (c *Conn) touchScreen() bool {
-	st, _ := c.Status()
+	st, age := c.Status()
+	for i := 0; i < 15 && age < 0; i++ { // just connected: the board's status comes in a moment
+		time.Sleep(200 * time.Millisecond)
+		st, age = c.Status()
+	}
 	return st["ptr"] == "touch"
 }
 
-// landscapeTurn: which way a landscape iPad lies from its portrait. ESP32AGENT_IPAD_LANDSCAPE=left turns it the
-// other way (the Home button or the camera on the other side).
+// landscapeTurn: which way a landscape iPad lies from its portrait: ESP32AGENT_IPAD_LANDSCAPE=left or right, else
+// what `orient` found (the camera or the Home button on the other side), else 1.
 func landscapeTurn() int {
-	if os.Getenv("ESP32AGENT_IPAD_LANDSCAPE") == "left" {
+	switch os.Getenv("ESP32AGENT_IPAD_LANDSCAPE") {
+	case "left":
 		return 3
+	case "right":
+		return 1
+	}
+	if t := landscapeFound.Load(); t != 0 {
+		return int(t)
 	}
 	return 1
+}
+
+// landscapeFound: the turn `orient` found (0: none), kept in the data folder's ipad-landscape across restarts.
+var landscapeFound atomic.Int32
+
+func loadLandscape(dir string) {
+	if b, err := os.ReadFile(filepath.Join(dir, "ipad-landscape")); err == nil {
+		if t, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && (t == 1 || t == 3) {
+			landscapeFound.Store(int32(t))
+		}
+	}
+}
+
+func saveLandscape(dir string, t int) error {
+	landscapeFound.Store(int32(t))
+	return os.WriteFile(filepath.Join(dir, "ipad-landscape"), []byte(strconv.Itoa(t)+"\n"), 0o644)
 }

@@ -29,12 +29,17 @@ const usage = `esp32agent: see and drive an iPhone through an ESP32 Agent board,
   screenshot [--format png|jpeg] [--quality N] [--scale F] [--max-size N] [--output PATH|-]
   io tap X,Y [--aim [--strict]] [--count N]   coordinates are screenshot pixels; --count 2 double-taps
   io longpress X,Y [--duration MS]
-  io swipe X1,Y1,X2,Y2
+  io swipe X1,Y1,X2,Y2 [--flick] [--fingers N]   precise unless --flick (it flies on)
+  io drag X1,Y1,X2,Y2[,...] [--hold MS] [--duration MS] [--keep]   touch screen: one unbroken stroke;
+                                   --keep leaves the finger down: io drag X,Y[,...] goes on, io lift lets go
+  io pinch X,Y --scale S | io rotate X,Y --degrees D   touch screen
+  io scrollcapture [X] [--up] [--count N]   touch screen: swipe and keep the screens until the end
   io text 'TEXT'                   ASCII; Chinese is typed as pinyin
   io keys COMBO                    enter, esc, tab, backspace, space, up, cmd+a, ...
   io button HOME
   screencapture --format h264|mjpeg   video to stdout
   device info                      board status
+  device orient                    touch screen: find which way a landscape iPad lies (a swipe and back)
   net                              the CLI's link (BLE or Wi-Fi) and the board's Wi-Fi
   net via auto|ble                 auto: move to Wi-Fi when this computer reaches the board (default)
   net join                         the board joins your Wi-Fi: asks for its name and password, sends them over
@@ -181,6 +186,9 @@ func (a *App) Run(args []string) int {
 		if len(pos) >= 2 && pos[0] == "send" { // undocumented: one raw board command, for debugging
 			return a.call(daemon.Request{Cmd: "send", Device: *dev, Text: strings.Join(pos[1:], " ")})
 		}
+		if len(pos) == 1 && pos[0] == "orient" { // botfingers: which way a landscape iPad lies
+			return a.call(daemon.Request{Cmd: "orient", Device: *dev})
+		}
 		if len(pos) == 0 || pos[0] != "info" {
 			return a.fail(errUnsupported)
 		}
@@ -243,6 +251,9 @@ func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 	fingers := fs.Int("fingers", 0, "touch screen: swipe, pinch or rotate with this many fingers")                // botfingers
 	scale := fs.Float64("scale", 0, "pinch: above 1 spreads the fingers (zoom in), below 1 brings them together") // botfingers
 	deg := fs.Float64("degrees", 0, "rotate: degrees, clockwise")                                                 // botfingers
+	hold := fs.Int("hold", 0, "drag: hold still this long first (ms), to pick a thing up")                        // botfingers
+	up := fs.Bool("up", false, "scrollcapture: back toward the top")                                              // botfingers
+	keep := fs.Bool("keep", false, "drag: leave the finger down at the end (io drag goes on, io lift lets go)")   // botfingers
 	pos, err := parse(fs, args)
 	if err != nil {
 		return a.fail(err)
@@ -252,8 +263,33 @@ func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 	}
 	sub, arg := pos[0], strings.Join(pos[1:], " ")
 	req := daemon.Request{Cmd: sub, Device: *dev, Aim: *aim, Strict: *strict, Flick: *flick, Pick: *pick, Ms: *ms, Count: *count, Text: arg}
-	req.Fingers, req.Scale, req.Deg = *fingers, *scale, *deg
+	req.Fingers, req.Scale, req.Deg, req.Hold, req.Keep = *fingers, *scale, *deg, *hold, *keep
 	switch sub {
+	case "drag": // botfingers: X1,Y1,X2,Y2[,X3,Y3...]
+		req.Ms = 0
+		fs.Visit(func(fl *flag.Flag) {
+			if fl.Name == "duration" {
+				req.Ms = *ms
+			}
+		})
+		if req.Pts, err = coords(arg, max(2, strings.Count(arg, ",")+1)); err != nil {
+			return a.fail(err)
+		}
+	case "scrollcapture": // botfingers: [X] the column to swipe in; --count swipes at most
+		req.Text, req.Count = "", 0
+		if *up {
+			req.Text = "up"
+		}
+		fs.Visit(func(fl *flag.Flag) {
+			if fl.Name == "count" {
+				req.Count = *count
+			}
+		})
+		if arg != "" {
+			if req.Pts, err = coords(arg, 1); err != nil {
+				return a.fail(err)
+			}
+		}
 	case "pinch", "rotate": // botfingers: the touch screen
 		req.Ms = 0 // their own default, unless --duration is given
 		fs.Visit(func(fl *flag.Flag) {
@@ -272,6 +308,7 @@ func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 		if req.Pts, err = coords(arg, n); err != nil {
 			return a.fail(err)
 		}
+	case "lift": // botfingers
 	case "text", "keys", "button":
 		if len(pos) < 2 {
 			return a.fail(fmt.Errorf("usage: esp32agent io %s VALUE", sub))

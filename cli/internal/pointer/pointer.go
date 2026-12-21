@@ -113,6 +113,7 @@ type Pointer struct {
 	Phone     string     // the phone (status src) this calibration is for
 	far       int        // aims in a row that found the pointer more than MaxMiss off: 2 calibrates again
 	Miss      float64    // how far off the last aim found the pointer (before correcting it)
+	held      *Point     // botfingers: where a drag left the finger down (FingerDrag keep), nil: up
 	Seen      bool       // the last aim found the pointer (and put it on the target)
 	Log       func(string)
 	Sleep     func(context.Context, time.Duration) error
@@ -723,7 +724,11 @@ func (p *Pointer) LongPress(ctx context.Context, x, y float64, d time.Duration) 
 	} else if err := p.Point(ctx, x, y, false); err != nil {
 		return err
 	}
-	if err := p.send(ctx, "press"); err != nil {
+	press := "press"
+	if p.touchOn() { // botfingers: a timed press, so the board doesn't lift an idle finger after 5 s
+		press = fmt.Sprintf("press_for %d", (d + 5*time.Second).Milliseconds())
+	}
+	if err := p.send(ctx, "%s", press); err != nil {
 		return err
 	}
 	err := p.Sleep(ctx, d)

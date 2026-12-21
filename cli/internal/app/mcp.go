@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/onehumanbeing/esp32-iphone-agent/cli/internal/daemon"
 )
@@ -63,6 +64,17 @@ var (
 			map[string]any{"x": numProp, "y": numProp, "degrees": numProp,
 				"fingers":     map[string]any{"type": "integer", "description": "2 (default), 4 or 5"},
 				"duration_ms": map[string]any{"type": "integer", "description": "default 600"}})},
+		{"drag", "Touch screen only: one finger down at the first point, along the path in one unbroken stroke, then it stops and lifts. For sliders, scrubbing, drawing and moving things (swipe is for scrolling: a long swipe lifts and starts again). hold_ms first holds the finger still to pick a thing up: about 800 for drag and drop (Home Screen icons, list rows, text, files between apps).", schema([]string{"path"},
+			map[string]any{"path": map[string]any{"type": "array", "items": numProp, "description": "x1, y1, x2, y2, ...: two points or more, screenshot pixels"},
+				"hold_ms":     map[string]any{"type": "integer", "description": "hold still this long before moving (default 0)"},
+				"duration_ms": map[string]any{"type": "integer", "description": "how long the move takes (default by its length, 0.3-3 s)"},
+				"keep_down":   map[string]any{"type": "boolean", "description": "leave the finger down at the end and return a screenshot, to see where the thing would land before letting go (a Home Screen makes room while it waits). Then drag again (path: the points after the finger's, or just the same point to wait longer) or lift. Any other action lifts it first; it lets go by itself after 30 s"}})},
+		{"lift", "Touch screen only: let go of the finger a drag with keep_down left down (drop what it carries there).", schema(nil, map[string]any{})},
+		{"scroll_capture", "Touch screen only: read a long screen. Takes the screen, then swipes precisely about half a screen at a time and takes it again, until a swipe moves nothing (the end) or after max_swipes. Returns every picture (each overlaps the last); the reply says whether it reached the end. Faster and surer than swiping and taking screenshots one by one.", schema(nil,
+			map[string]any{"direction": map[string]any{"type": "string", "enum": []string{"down", "up"}, "description": "down: toward the end (default); up: back toward the top"},
+				"max_swipes": map[string]any{"type": "integer", "description": "default 5, at most 20"},
+				"x":          map[string]any{"type": "number", "description": "the column to swipe in, screenshot pixels (default the middle; in a split view, the side to read)"}})},
+		{"orient_ipad", "Touch screen only, landscape: find which way round the iPad lies, by a short swipe up and back in the middle of the screen (needs a scrollable list there, such as Settings). Run it when touches land on the opposite side of the screen from where they were aimed (the iPad was turned round). Kept for later.", schema(nil, map[string]any{})},
 		{"type_text", "Type text into the focused field. The board types ASCII: Chinese goes in as pinyin in pieces of up to 4 characters, each committed with its first candidate, and digits and punctuation after them (needs the pinyin keyboard). Check the field on a screenshot; for a wrong word, delete it and type it again alone with pick, then tap the right candidate. English words inside Chinese text start a pinyin composition: type them in their own call on the English keyboard.",
 			schema([]string{"text"}, map[string]any{"text": map[string]any{"type": "string"},
 				"pick": map[string]any{"type": "boolean", "description": "Chinese: leave the last piece's pinyin composing (no space), so you tap the right candidate on the screen"}})},
@@ -164,6 +176,22 @@ func (a *App) callTool(name string, args map[string]any) map[string]any {
 	case "pinch", "rotate": // botfingers
 		req.Cmd, req.Pts, req.Scale, req.Deg = name, []float64{f("x"), f("y")}, f("scale"), f("degrees")
 		req.Fingers, req.Ms = int(f("fingers")), int(f("duration_ms"))
+	case "drag": // botfingers
+		path, _ := args["path"].([]any)
+		for _, v := range path {
+			n, _ := v.(float64)
+			req.Pts = append(req.Pts, n)
+		}
+		req.Cmd, req.Hold, req.Ms, req.Keep = "drag", int(f("hold_ms")), int(f("duration_ms")), args["keep_down"] == true
+	case "lift":
+		req.Cmd = "lift"
+	case "scroll_capture":
+		req.Cmd, req.Text, req.Count, req.MaxSize = "scrollcapture", s("direction"), int(f("max_swipes")), 1100
+		if x := f("x"); x > 0 {
+			req.Pts = []float64{x}
+		}
+	case "orient_ipad":
+		req.Cmd = "orient"
 	case "type_text":
 		req.Cmd, req.Text, req.Pick = "text", s("text"), args["pick"] == true
 	case "press_key":
@@ -205,6 +233,28 @@ func (a *App) callTool(name string, args map[string]any) map[string]any {
 			{"type": "image", "data": d.Data, "mimeType": "image/" + d.Format},
 			{"type": "text", "text": text},
 		}, "isError": false}
+	}
+	if name == "drag" && args["keep_down"] == true { // botfingers: show where it would land
+		shot := a.callTool("screenshot", map[string]any{"device": dev})
+		content, _ := shot["content"].([]map[string]any)
+		return map[string]any{"content": append(content, map[string]any{"type": "text", "text": string(r.Raw)}), "isError": false}
+	}
+	if name == "scroll_capture" { // botfingers: the pictures, then what they are
+		var d struct {
+			Message       string
+			Frames        []string
+			Images        []string
+			Width, Height int
+		}
+		json.Unmarshal(r.Raw, &d)
+		var content []map[string]any
+		for _, im := range d.Images {
+			content = append(content, map[string]any{"type": "image", "data": im, "mimeType": "image/jpeg"})
+		}
+		text := fmt.Sprintf("%s. The pictures are scaled down from %dx%d screenshots (tap coordinates are pixels of a "+
+			"screenshot); full size: %s", d.Message, d.Width, d.Height, strings.Join(d.Frames, ", "))
+		content = append(content, map[string]any{"type": "text", "text": text})
+		return map[string]any{"content": content, "isError": false}
 	}
 	if name == "phone_audio" {
 		var d struct{ Heard string }

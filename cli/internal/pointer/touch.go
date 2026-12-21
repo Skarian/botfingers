@@ -257,3 +257,124 @@ func (p *Pointer) Rotate(ctx context.Context, x, y, deg float64, n, ms int, w, h
 	}
 	return p.touchStroke(ctx, frames, ms, true)
 }
+
+// dragStep: how often a drag moves the finger on (the board answers each move over Bluetooth, so about this).
+const dragStep = 30 * time.Millisecond
+
+// along: the point d along the path (screen fractions).
+func along(pts []Point, d float64) Point {
+	for i := 1; i < len(pts); i++ {
+		l := math.Hypot(pts[i].X-pts[i-1].X, pts[i].Y-pts[i-1].Y)
+		if d <= l && l > 0 {
+			t := d / l
+			return Point{pts[i-1].X + (pts[i].X-pts[i-1].X)*t, pts[i-1].Y + (pts[i].Y-pts[i-1].Y)*t}
+		}
+		d -= l
+	}
+	return pts[len(pts)-1]
+}
+
+// FingerDrag: one finger down at pts[0], still for hold (a long press first picks a thing up, for drag and drop),
+// then along pts in one unbroken stroke over move (0: by its length), then it stops, stirring, and lifts. After a
+// hold it waits there, jiggling a few pixels, as long as it held (0.6 s at least), so what it carries can land (a
+// Home Screen makes room first). keep leaves the finger down there instead (the board lets go by itself after
+// keepMost), so a screenshot can show where the thing would land: a next FingerDrag goes on from there (its path
+// after the finger's point) and Lift lets go. Unlike Swipe it never lifts on the way: sliders, scrubbing, moving
+// things. The finger moves by `abs` while a timed press holds it down (`press_for`: no keyframe limit).
+func (p *Pointer) FingerDrag(ctx context.Context, pts []Point, hold, move time.Duration, keep bool) error {
+	if !p.touchOn() {
+		return ErrNoTouch
+	}
+	held := p.held
+	if held != nil {
+		pts, hold = append([]Point{*held}, pts...), 0
+	}
+	l := pathLen(pts)
+	if len(pts) < 2 || l == 0 {
+		return errors.New("a drag needs two different points or more")
+	}
+	if move <= 0 {
+		move = time.Duration(math.Min(math.Max(l*1500, 300), 3000)) * time.Millisecond
+	}
+	stop := stopMs * time.Millisecond
+	if hold > 0 || held != nil {
+		stop = max(hold, 600*time.Millisecond)
+	}
+	total := hold + move + stop + 5*time.Second // the board lets go by itself after this
+	if keep {
+		total = hold + move + keepMost
+	}
+	if total > 60*time.Second {
+		return errors.New("a drag holds and moves for 55 s at most")
+	}
+	rot, _ := p.pen()
+	at := func(pt Point) error { // the board glides there in steps of up to 1000 (of 32767) a report
+		return p.send(ctx, "abs %d %d 1000", absX(pt.X, pt.Y, rot), absY(pt.X, pt.Y, rot))
+	}
+	p.Seen, p.Miss, p.held = false, 0, nil
+	if held == nil {
+		if err := at(pts[0]); err != nil {
+			return err
+		}
+	}
+	if err := p.send(ctx, "press_for %d", total.Milliseconds()); err != nil { // also renews a held finger's time
+		return err
+	}
+	err := func() error {
+		if err := p.Sleep(ctx, hold); err != nil {
+			return err
+		}
+		start, steps := time.Now(), max(2, int(move/dragStep))
+		for i := 1; i <= steps; i++ {
+			t := float64(i) / float64(steps)
+			if err := at(along(pts, l*t*t*t*(t*(6*t-15)+10))); err != nil {
+				return err
+			}
+			if err := p.Sleep(ctx, max(0, move*time.Duration(i)/time.Duration(steps)-time.Since(start))); err != nil {
+				return err
+			}
+		}
+		// it stops: stirs back and forth (a pixel; after a hold, a few, as a hand holding a thing does), ending still
+		end, n, back := pts[len(pts)-1], 2, along(pts, l-wobble)
+		if stop > stopMs*time.Millisecond {
+			n, back = int(stop/(100*time.Millisecond)), along(pts, l-3*wobble)
+		}
+		for i := range n {
+			pt := end
+			if i%2 == 0 && i < n-1 {
+				pt = back
+			}
+			if err := at(pt); err != nil {
+				return err
+			}
+			if err := p.Sleep(ctx, stop/time.Duration(n)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}()
+	if err == nil && keep {
+		end := pts[len(pts)-1]
+		p.held = &end
+		return nil
+	}
+	if rerr := p.send(context.WithoutCancel(ctx), "release"); err == nil {
+		err = rerr
+	}
+	return err
+}
+
+// keepMost: how long a finger a drag left down stays down without another drag or a lift.
+const keepMost = 30 * time.Second
+
+// Held: a drag left the finger down.
+func (p *Pointer) Held() bool { return p.held != nil }
+
+// Lift: lets go of a finger a drag left down (nothing if none).
+func (p *Pointer) Lift(ctx context.Context) error {
+	if p.held == nil {
+		return nil
+	}
+	p.held = nil
+	return p.send(context.WithoutCancel(ctx), "release")
+}

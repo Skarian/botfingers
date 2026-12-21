@@ -286,7 +286,14 @@ const textChunk = 160
 func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 	p := c.pointer(s.Dir)
 	err := func() error {
+		if req.Cmd != "drag" && p.Held() { // botfingers: a finger a drag left down goes up before anything else
+			if err := p.Lift(ctx); err != nil || req.Cmd == "lift" {
+				return err
+			}
+		}
 		switch req.Cmd {
+		case "lift":
+			return nil
 		case "text":
 			if pointer.HasHan(req.Text) {
 				_, err := p.TypeHan(ctx, req.Text, req.Pick)
@@ -349,6 +356,18 @@ func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 				return p.MultiSwipe(ctx, x1, y1, x2, y2, req.Fingers, !req.Flick, w, h)
 			}
 			return p.Swipe(ctx, x1, y1, x2, y2, !req.Flick)
+		case "drag": // botfingers: one unbroken stroke on the touch screen (pointer/touch.go FingerDrag)
+			if least := map[bool]int{true: 2, false: 4}[p.Held()]; len(req.Pts) < least || len(req.Pts)%2 != 0 {
+				return errors.New("a drag needs x,y pairs: two points or more (one more, going on from a finger left down)")
+			}
+			pts := make([]pointer.Point, len(req.Pts)/2)
+			for i := range pts {
+				pts[i].X, pts[i].Y = pt(2 * i)
+			}
+			if !p.Held() && !c.touchScreen() && req.Hold == 0 && !req.Keep {
+				return p.Drag(ctx, pts, true)
+			}
+			return p.FingerDrag(ctx, pts, time.Duration(req.Hold)*time.Millisecond, time.Duration(req.Ms)*time.Millisecond, req.Keep)
 		case "pinch": // botfingers: the touch screen's multi-finger gestures (pointer/touch.go)
 			x, y := pt(0)
 			return p.Pinch(ctx, x, y, req.Scale, req.Fingers, req.Ms, w, h)
@@ -368,6 +387,9 @@ func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 	out := map[string]any{"message": req.Cmd + " done"}
 	_, pen := c.pen()
 	switch {
+	case req.Cmd == "drag" && p.Held(): // botfingers
+		out["message"], out["held"] = "drag done; the finger is still down at the end (it lets go by itself after 30 s): "+
+			"look, then drag on from there (the path's points after the finger) or lift", true
 	case pen && c.touchScreen() && len(req.Pts) > 0: // botfingers: the gestures with a point
 		out["message"], out["pen"] = req.Cmd+" done (touch screen: it lands where it points)", true
 	case pen && (req.Cmd == "tap" || req.Cmd == "longpress" || req.Cmd == "swipe"):
