@@ -388,7 +388,7 @@ func (s *Server) io(ctx context.Context, c *Conn, req Request) Response {
 	_, pen := c.pen()
 	switch {
 	case req.Cmd == "drag" && p.Held(): // botfingers
-		out["message"], out["held"] = "drag done; the finger is still down at the end (it lets go by itself after 30 s): "+
+		out["message"], out["held"] = "drag done; the finger is still down at the end (it lets go by itself after 55 s): "+
 			"look, then drag on from there (the path's points after the finger) or lift", true
 	case pen && c.touchScreen() && len(req.Pts) > 0: // botfingers: the gestures with a point
 		out["message"], out["pen"] = req.Cmd+" done (touch screen: it lands where it points)", true

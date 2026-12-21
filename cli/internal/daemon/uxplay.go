@@ -44,6 +44,7 @@ func (c *Conn) watchUxPlay(configDir string) {
 		return
 	}
 	k := keeper{dir: filepath.Join(configDir, "frames"), max: 2048 << 20}
+	traceTo(k.dir)
 	if mb, err := strconv.Atoi(os.Getenv("ESP32AGENT_KEEP_MB")); err == nil {
 		k.max = int64(mb) << 20
 	}

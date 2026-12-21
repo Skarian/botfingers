@@ -30,6 +30,8 @@ const usage = `esp32agent: see and drive an iPhone through an ESP32 Agent board,
   io tap X,Y [--aim [--strict]] [--count N]   coordinates are screenshot pixels; --count 2 double-taps
   io longpress X,Y [--duration MS]
   io swipe X1,Y1,X2,Y2 [--flick] [--fingers N]   precise unless --flick (it flies on)
+  timeline [--last 10s | --from MS --to MS] [--max 24]   the saved screen frames around the latest touch commands,
+                                   as one contact sheet with the finger drawn on each (debugging gestures)
   io drag X1,Y1,X2,Y2[,...] [--hold MS] [--duration MS] [--keep]   touch screen: one unbroken stroke;
                                    --keep leaves the finger down: io drag X,Y[,...] goes on, io lift lets go
   io pinch X,Y --scale S | io rotate X,Y --degrees D   touch screen
@@ -156,6 +158,8 @@ func (a *App) Run(args []string) int {
 		return a.mcp(os.Stdin)
 	case "serve":
 		return a.serve(rest)
+	case "timeline": // botfingers
+		return a.timeline(rest)
 	case "history":
 		return a.history(rest)
 	case "intent", "intents":

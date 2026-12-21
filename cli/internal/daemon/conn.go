@@ -601,6 +601,7 @@ func (c *Conn) Links() int {
 type device struct{ c *Conn }
 
 func (d device) Send(ctx context.Context, line string) error {
+	traceLine(line) // botfingers: trace.go
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if strings.HasPrefix(line, "key ") || strings.HasPrefix(line, "type ") {

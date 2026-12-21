@@ -302,7 +302,7 @@ func (p *Pointer) FingerDrag(ctx context.Context, pts []Point, hold, move time.D
 	}
 	total := hold + move + stop + 5*time.Second // the board lets go by itself after this
 	if keep {
-		total = hold + move + keepMost
+		total = min(hold+move+keepMost, 60*time.Second)
 	}
 	if total > 60*time.Second {
 		return errors.New("a drag holds and moves for 55 s at most")
@@ -365,7 +365,7 @@ func (p *Pointer) FingerDrag(ctx context.Context, pts []Point, hold, move time.D
 }
 
 // keepMost: how long a finger a drag left down stays down without another drag or a lift.
-const keepMost = 30 * time.Second
+const keepMost = 55 * time.Second
 
 // Held: a drag left the finger down.
 func (p *Pointer) Held() bool { return p.held != nil }

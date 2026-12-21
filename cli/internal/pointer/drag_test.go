@@ -37,7 +37,7 @@ func TestFingerDrag(t *testing.T) {
 	// keep: the finger stays down; the next drag goes on from there, then Lift lets go
 	d.sent = nil
 	p.FingerDrag(context.Background(), []Point{{0.5, 0.5}, {0.5, 0.25}}, 0, 300*time.Millisecond, true)
-	if !p.Held() || d.sent[len(d.sent)-1] == "release" || d.sent[1] != "press_for 30300" {
+	if !p.Held() || d.sent[len(d.sent)-1] == "release" || d.sent[1] != "press_for 55300" {
 		t.Fatalf("keep: %q", d.sent)
 	}
 	d.sent = nil
