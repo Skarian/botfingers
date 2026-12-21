@@ -57,6 +57,12 @@ func (s *Server) videoState(ctx context.Context, c *Conn) error {
 			return ctx.Err()
 		}
 	}
+	if uxplay() { // botfingers
+		if c.Fresh(ctx, time.Time{}, 5*time.Second) == nil || !c.uxplayLive() {
+			return uxplayErr()
+		}
+		return nil
+	}
 	if c.android() {
 		return s.phoneState(ctx, c)
 	}

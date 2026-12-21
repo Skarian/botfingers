@@ -450,6 +450,9 @@ func (s *Server) open(ctx context.Context, f ble.Found, sel string, l proto.Link
 			c.wifi.every = s.WiFiCheck
 		}
 		go c.wifi.run(c)
+		if uxplay() { // botfingers
+			go c.watchUxPlay(s.Dir)
+		}
 		s.conns[id] = c
 	}
 	s.mu.Unlock()

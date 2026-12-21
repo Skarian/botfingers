@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"image"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -518,6 +519,9 @@ func (c *Conn) stalledNow() (time.Duration, bool) {
 // Screen (pointer.Screen).
 
 func (c *Conn) Live() bool {
+	if uxplay() {
+		return c.uxplayLive()
+	}
 	if c.android() {
 		return c.phoneUp() && c.Frame() != nil
 	}
@@ -606,6 +610,13 @@ func (d device) Send(ctx context.Context, line string) error {
 			return err
 		}
 		defer func() { d.c.lastKey = time.Now() }()
+	}
+	// botfingers: on an iPad any push up at the top edge opens Notification Center, so step off it first (the
+	// iOS app's Pointer.offTopEdge; the CLI had no iPad homing).
+	if line == "home" && os.Getenv("ESP32AGENT_IPAD") != "" {
+		if _, err := d.c.Send(ctx, "move 0 150"); err != nil {
+			return err
+		}
 	}
 	_, err := d.c.Send(ctx, line)
 	if err == nil && (strings.HasPrefix(line, "move ") || line == "home") {

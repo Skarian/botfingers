@@ -100,7 +100,7 @@ func (a *App) handleRPC(m rpcMsg) *rpcMsg {
 			p.ProtocolVersion = "2025-06-18"
 		}
 		resp.Result = raw(map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo":   map[string]string{"name": "esp32agent", "version": Version},
+			"serverInfo":   map[string]string{"name": ServerName, "version": Version},
 			"instructions": "Drives a real iPhone through an ESP32 Agent board. Loop: screenshot, decide, one action, screenshot again."})
 	case "ping":
 		resp.Result = raw(map[string]any{})

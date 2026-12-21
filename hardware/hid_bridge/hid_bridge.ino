@@ -268,7 +268,11 @@ String run(const String &line) {
     holdUntil = 0;
     return "ok";
   }
-  if (cmd == "click") { mouse.press(MOUSE_LEFT); delay(60); mouse.release(MOUSE_LEFT); holdUntil = 0; return "ok"; }
+  if (cmd == "click") {  // botfingers: `click [left|right|middle|back|forward]` (AssistiveTouch maps the extras)
+    uint8_t btn = arg == "right" ? MOUSE_RIGHT : arg == "middle" ? MOUSE_MIDDLE : arg == "back" ? MOUSE_BACKWARD :
+                  arg == "forward" ? MOUSE_FORWARD : MOUSE_LEFT;
+    mouse.press(btn); delay(60); mouse.release(btn); holdUntil = 0; return "ok";
+  }
   if (cmd == "scroll") { mouse.move(0, 0, a, b); return "ok"; }
   if (cmd == "type") return typeText(arg);
   if (cmd == "key") return pressCombo(arg) ? "ok" : "err unknown key";
