@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
 // botfingers: the board's Bluetooth touch screen (`ptrmode touch`, hardware/hid_bridge/hid_bridge.ino touchCommand).
@@ -43,36 +44,89 @@ func (p *Pointer) touchSend(ctx context.Context, ms int, frames [][]Point) error
 	return p.send(ctx, "%s", b.String())
 }
 
-const restMs = 250 // the longest segment of a stroke that rests at its end, and so about the rest
+const (
+	stopMs    = 170    // how long fingers stand still, stirring, before they lift from a precise stroke
+	wobble    = 0.0015 // how far (screen fraction, about a pixel) a standing finger stirs back
+	strokeMax = 0.35   // the longest precise stroke (screen fraction, either axis); a longer swipe takes several
+	strokeGap = 200    // ms between the strokes of a long precise swipe
+)
 
-// touchStroke: frames of moving fingers, then (rest) a pause at the end before they lift, so a list stops there
-// instead of flying on. The board gives every segment the same time, and the pause is one more segment: a straight
-// stroke is cut into segments of up to restMs first.
+// touchStroke: frames of moving fingers; a precise one (rest) then stands still before it lifts, as a finger that
+// means to stop a list there does. On lift iOS carries a list on at the speed it last saw the finger move: a finger
+// that stops before it lifts stops the list. A still finger here sends the same point again, which iOS seems not to
+// count as a stop (the speed of the last movement stood): a real finger stirs as it stands, so these stir back and
+// forth by a pixel. A straight stroke also eases in and out. The board gives every segment the same time.
+// iPad Air 4, 2026-12-21, Settings list, 250 ms strokes, a 170 ms stop: 200 px moved it 187 px 8 times in 8, two of
+// 250 px 474 px 4 in 4 (the touch slop costs some 13 px a stroke); with a 40 ms stop one in three flew on, a 200 px
+// stroke 620 px.
 func (p *Pointer) touchStroke(ctx context.Context, frames [][]Point, moveMs int, rest bool) error {
-	if rest {
-		if m := min((moveMs+restMs-1)/restMs, maxFrames(len(frames[0]))-2); len(frames) == 2 && m > 1 {
-			a, b := frames[0], frames[1]
-			frames = make([][]Point, m+1)
-			for i := range frames {
-				t := float64(i) / float64(m)
-				frames[i] = make([]Point, len(a))
-				for f := range a {
-					frames[i][f] = Point{a[f].X + (b[f].X-a[f].X)*t, a[f].Y + (b[f].Y-a[f].Y)*t}
-				}
+	if !rest {
+		return p.touchSend(ctx, moveMs, frames)
+	}
+	room := maxFrames(len(frames[0]))
+	if m := max(2, (room-1)*moveMs/(moveMs+stopMs)); len(frames) == 2 {
+		a, b := frames[0], frames[1]
+		frames = make([][]Point, m+1)
+		for i := range frames {
+			t := float64(i) / float64(m)
+			t = t * t * t * (t*(6*t-15) + 10) // smootherstep: no speed, and hardly any just before, at either end
+			frames[i] = make([]Point, len(a))
+			for f := range a {
+				frames[i][f] = Point{a[f].X + (b[f].X-a[f].X)*t, a[f].Y + (b[f].Y-a[f].Y)*t}
 			}
 		}
-		frames = append(frames, frames[len(frames)-1])
-		moveMs += moveMs / (len(frames) - 2)
 	}
-	return p.touchSend(ctx, moveMs, frames)
+	moving := len(frames) - 1
+	stand := max(1, min(room-len(frames), int(math.Ceil(stopMs*float64(moving)/float64(moveMs)))))
+	end, back := frames[moving], make([]Point, len(frames[moving]))
+	for f, e := range end { // a pixel back the way the finger came
+		back[f] = e
+		if d := math.Hypot(frames[0][f].X-e.X, frames[0][f].Y-e.Y); d > 0 {
+			back[f] = Point{e.X + (frames[0][f].X-e.X)/d*wobble, e.Y + (frames[0][f].Y-e.Y)/d*wobble}
+		}
+	}
+	for i := range stand {
+		if i%2 == 0 && i < stand-1 {
+			frames = append(frames, back)
+		} else {
+			frames = append(frames, end)
+		}
+	}
+	return p.touchSend(ctx, moveMs*(moving+stand)/moving, frames)
 }
 
-// strokeMs: how long a stroke of length d (screen fractions) takes: a calm drag, or a flick.
+// strokeMs: how long a stroke of length d (screen fractions) moves: a flick, or a precise stroke.
 func strokeMs(d float64, flick bool) int {
 	if flick {
 		return int(math.Min(math.Max(d*300, 80), 250))
 	}
-	return int(math.Min(math.Max(d*700, 150), 900))
+	return int(math.Min(math.Max(d*700, 180), 250))
+}
+
+// touchSwipe: fingers from start to end. A flick is one quick stroke that lets go moving (a list flies on: for
+// big moves). A precise swipe moves a little and stops, as a finger does: one longer than strokeMax goes as several
+// equal strokes, each from start again.
+func (p *Pointer) touchSwipe(ctx context.Context, start, end []Point, hold bool) error {
+	dx, dy := end[0].X-start[0].X, end[0].Y-start[0].Y
+	if !hold {
+		return p.touchStroke(ctx, [][]Point{start, end}, strokeMs(math.Hypot(dx, dy), true), false)
+	}
+	k := max(1, int(math.Ceil(math.Max(math.Abs(dx), math.Abs(dy))/strokeMax-1e-9)))
+	to := make([]Point, len(start))
+	for f := range start {
+		to[f] = Point{start[f].X + (end[f].X-start[f].X)/float64(k), start[f].Y + (end[f].Y-start[f].Y)/float64(k)}
+	}
+	for i := range k {
+		if i > 0 {
+			if err := p.Sleep(ctx, strokeGap*time.Millisecond); err != nil {
+				return err
+			}
+		}
+		if err := p.touchStroke(ctx, [][]Point{start, to}, strokeMs(math.Hypot(dx, dy)/float64(k), false), true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func pathLen(pts []Point) float64 {
@@ -85,8 +139,11 @@ func pathLen(pts []Point) float64 {
 
 // touchDrag: one finger along pts (Drag and Swipe on the touch screen).
 func (p *Pointer) touchDrag(ctx context.Context, pts []Point, hold bool) error {
-	if len(pts) > maxFrames(1)-1 {
-		pts = append(pts[:maxFrames(1)-2], pts[len(pts)-1])
+	if len(pts) == 2 {
+		return p.touchSwipe(ctx, pts[:1], pts[1:], hold)
+	}
+	if most := maxFrames(1) - 4; len(pts) > most { // room for the stop
+		pts = append(pts[:most-1], pts[len(pts)-1])
 	}
 	frames := make([][]Point, len(pts))
 	for i, pt := range pts {
@@ -134,7 +191,7 @@ func (p *Pointer) MultiSwipe(ctx context.Context, x1, y1, x2, y2 float64, n int,
 		start[i] = Point{x1 + o*px, y1 + o*py}
 		end[i] = Point{x2 + o*px, y2 + o*py}
 	}
-	return p.touchStroke(ctx, [][]Point{start, end}, strokeMs(math.Hypot(x2-x1, y2-y1), !hold), hold)
+	return p.touchSwipe(ctx, start, end, hold)
 }
 
 // ring: n fingers evenly round x, y (fractions) at radius r (pixels; w, h the screen's), the first at angle a

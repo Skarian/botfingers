@@ -50,9 +50,9 @@ var (
 			"strict": map[string]any{"type": "boolean", "description": "with aim: don't tap when the pointer is not seen (an error instead)"}})},
 		{"longpress", "Press and hold at x, y.", schema([]string{"x", "y"}, map[string]any{"x": numProp, "y": numProp,
 			"duration_ms": map[string]any{"type": "integer", "description": "default 1000"}})},
-		{"swipe", "Swipe from x1, y1 to x2, y2 (rests at the end, so lists stop there; flick lets go while moving). To go Home use press_button HOME.", schema([]string{"x1", "y1", "x2", "y2"},
+		{"swipe", "Swipe from x1, y1 to x2, y2. By default precise: the content moves with the finger and stops where it stops, like a finger that comes to rest before it lifts (on the iPad touch screen a long swipe goes as several short strokes; each lands some 13 px short). Read a long list in precise swipes of most of a screen. Start away from the screen edges (system gestures). flick lets go while moving, so the content flies on: for big jumps (the top or end of a long list) and system gestures. To go Home use press_button HOME.", schema([]string{"x1", "y1", "x2", "y2"},
 			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp,
-				"flick":   map[string]any{"type": "boolean", "description": "let go while still moving, like a quick finger flick (system gestures; default false: rest at the end)"},
+				"flick":   map[string]any{"type": "boolean", "description": "let go while still moving, like a quick finger flick: the content flies on past the end (big jumps, system gestures; default false: stop at the end)"},
 				"fingers": map[string]any{"type": "integer", "description": "touch screen only: fingers side by side (default 1; 2 pans or tilts a map, 4 or 5 switch apps on an iPad; not 3, Zoom's own)"}})},
 		// botfingers: the board's touch screen (`ptrmode touch`)
 		{"pinch", "Touch screen only: pinch round x, y. scale above 1 spreads the fingers (zoom in), below 1 brings them together (zoom out).", schema([]string{"x", "y", "scale"},

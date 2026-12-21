@@ -22,7 +22,7 @@ func TestTouch(t *testing.T) {
 	if err := p.Swipe(ctx, 0.5, 0.75, 0.5, 0.25, false); err != nil {
 		t.Fatal(err)
 	}
-	// a drag that rests: cut into segments of up to 250 ms, then the end once more, a segment's time longer
+	// a precise full-screen swipe: three strokes of a third from the start, each eased to a stop that stands, stirring
 	p.Swipe(ctx, 0.5, 0, 0.5, 1, true)
 	// landscape: turned to the natural orientation like the pen's taps
 	rot = 1
@@ -32,9 +32,18 @@ func TestTouch(t *testing.T) {
 	p.Pinch(ctx, 0.5, 0.5, 4, 0, 400, 1000, 1000)
 	want := []string{
 		"touch 150 1 16384 24575 16384 8192",
-		"touch 933 1 16384 0 16384 10922 16384 21845 16384 32767 16384 32767",
+		"touch 407 1 16384 0 16384 175 16384 1131 16384 3006 16384 5461 16384 7916 16384 9792 16384 10747 " +
+			"16384 10922 16384 10873 16384 10922 16384 10873 16384 10922 16384 10873 16384 10922",
+		"touch 407 1 16384 0 16384 175 16384 1131 16384 3006 16384 5461 16384 7916 16384 9792 16384 10747 " +
+			"16384 10922 16384 10873 16384 10922 16384 10873 16384 10922 16384 10873 16384 10922",
+		"touch 407 1 16384 0 16384 175 16384 1131 16384 3006 16384 5461 16384 7916 16384 9792 16384 10747 " +
+			"16384 10922 16384 10873 16384 10922 16384 10873 16384 10922 16384 10873 16384 10922",
 		"abs 32767 0", "click",
-		"touch 600 2 17832 17832 14935 14935 20004 20004 12763 12763 22176 22176 10591 10591 22176 22176 10591 10591",
+		"touch 600 2 17832 17832 14935 14935 17869 17869 14898 14898 18083 18083 14684 14684 18540 18540 " +
+			"14227 14227 19211 19211 13556 13556 20004 20004 12763 12763 20797 20797 11970 11970 21467 21467 " +
+			"11300 11300 21924 21924 10843 10843 22139 22139 10628 10628 22176 22176 10591 10591 22141 22141 " +
+			"10626 10626 22176 22176 10591 10591 22141 22141 10626 10626 22176 22176 10591 10591 22176 22176 " +
+			"10591 10591",
 	}
 	if got := strings.Join(d.sent, "\n"); got != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", got, strings.Join(want, "\n"))
@@ -44,7 +53,7 @@ func TestTouch(t *testing.T) {
 	if err := p.Rotate(ctx, 0.5, 0.5, 90, 2, 0, 1000, 1000); err != nil {
 		t.Fatal(err)
 	}
-	if f := strings.Fields(d.sent[0]); f[0] != "touch" || f[2] != "2" || (len(f)-3)/4 != 7 { // 6 points on the arc (5 chords) + the rest
+	if f := strings.Fields(d.sent[0]); f[0] != "touch" || f[2] != "2" || (len(f)-3)/4 != 8 { // 6 points on the arc (5 chords) + a stop of 2
 		t.Fatalf("rotate: %s", d.sent[0])
 	}
 	if err := p.MultiSwipe(ctx, 0.5, 0.8, 0.5, 0.2, 3, false, 1000, 1000); !errors.Is(err, ErrThreeFingers) {
