@@ -14,7 +14,7 @@
 
 static const char *TAG = "sink";
 static uint32_t phone;
-static bool running;
+static volatile bool running, leaving;
 
 static void video(void *arg) {
     int s = socket(AF_INET, SOCK_DGRAM, 0), size = 64 * 1024;
@@ -41,13 +41,16 @@ static void video(void *arg) {
         if (n > 0) last = now;
         if (!first && now - last > 5000000) { // a still screen sends packets too
             ESP_LOGW(TAG, "the video stopped: starting again");
+            // A source that is left without a word may keep a dead session: Windows then takes no new one.
+            leaving = true;
+            for (int i = 0; i < 30 && running; i++) vTaskDelay(pdMS_TO_TICKS(100));
             vTaskDelay(pdMS_TO_TICKS(300));
             esp_restart();
         }
         if (now - since >= 1000000) {
             wifi_sta_list_t near = {0};
             esp_wifi_ap_get_sta_list(&near);
-            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing; channel %d, %d dBm", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before), channel, near.sta[0].rssi);
+            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing; channel %d, %d dBm; home %d dBm", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before), channel, near.sta[0].rssi, home_signal());
             packets = bytes = 0;
             lost_before = lost;
             since = now;
@@ -71,13 +74,24 @@ static void control(void *arg) {
     EXT_RAM_BSS_ATTR static char in[4096], msg[4096], out[2048];
     int s = dial(), len = 0;
     rtsp_t r = {0};
-    int64_t asked = 0;
+    int64_t asked = 0, began = esp_timer_get_time(), left = 0;
     struct timeval wait = {.tv_usec = 100000};
     if (s >= 0) setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     if (s >= 0) ESP_LOGI(TAG, "STEP 6: connected to the phone's port 7236");
     while (s >= 0) {
         int n = recv(s, in + len, sizeof in - 1 - len, 0);
         if (n < 0 && errno == EAGAIN) {
+            int64_t now = esp_timer_get_time();
+            if (!r.playing && now - began > 20000000) leaving = true; // it will not start any more
+            if (leaving && !left) {
+                left = now;
+                ESP_LOGI(TAG, "ending the session");
+                if (r.url[0]) send(s, out, rtsp_teardown(&r, out, sizeof out), 0);
+            }
+            if (left) {
+                if (now - left > 2000000) break;
+                continue;
+            }
             // Without a key frame the picture stays as it is after a loss.
             if (r.playing && esp_timer_get_time() - asked > 500000 && screen_wants_key()) {
                 asked = esp_timer_get_time();
@@ -108,6 +122,9 @@ static void control(void *arg) {
     }
     if (s >= 0) close(s);
     running = false;
+    vTaskDelay(pdMS_TO_TICKS(4000)); // a source leaves the network now, and that starts the board again; or it is gone
+    ESP_LOGW(TAG, "the source is still here: starting again");
+    esp_restart();
     vTaskDelete(NULL);
 }
 

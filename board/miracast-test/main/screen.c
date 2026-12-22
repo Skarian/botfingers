@@ -114,18 +114,24 @@ static void decode(void *arg) {
     }
 }
 
-// Writes the picture to the serial port as a JPEG in base64.
-void screen_send(void) {
+const uint8_t *screen_jpeg(size_t *size) {
     static uint8_t *out;
     if (!out) out = heap_caps_malloc(JPEG, MALLOC_CAP_SPIRAM);
     xSemaphoreTake(picture, portMAX_DELAY);
-    size_t len, changed, n;
+    size_t len, changed;
     dec_picture(&len, &changed);
-    int64_t t = esp_timer_get_time();
-    size_t size = len == PICTURE / 720 * 736 || len == PICTURE ? dec_jpeg(0, 0, 1280, 720, 80, out, JPEG)
-                  : len == 960 * 544 * 3 / 2 ? dec_jpeg(0, 0, 960, 540, 80, out, JPEG) : 0;
-    int ms = (esp_timer_get_time() - t) / 1000;
+    *size = len == PICTURE / 720 * 736 || len == PICTURE ? dec_jpeg(0, 0, 1280, 720, 80, out, JPEG)
+            : len == 960 * 544 * 3 / 2 ? dec_jpeg(0, 0, 960, 540, 80, out, JPEG) : 0;
     xSemaphoreGive(picture);
+    return out;
+}
+
+// Writes the picture to the serial port as a JPEG in base64.
+void screen_send(void) {
+    int64_t t = esp_timer_get_time();
+    size_t size, n;
+    const uint8_t *out = screen_jpeg(&size);
+    int ms = (esp_timer_get_time() - t) / 1000;
     static unsigned char line[80];
     esp_log_level_set("*", ESP_LOG_NONE);
     printf("\n--- %u bytes, %d ms\n", (unsigned)size, ms);

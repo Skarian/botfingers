@@ -116,8 +116,7 @@ int rtsp_handle(rtsp_t *r, const char *msg, char *out, size_t cap) {
                 say(&o, "SETUP %s RTSP/1.0\r\nCSeq: %d\r\nTransport: RTP/AVP/UDP;unicast;client_port=%d\r\n\r\n", r->url,
                     r->setup, RTP_PORT);
             } else if (!strcmp(v, "TEARDOWN")) {
-                say(&o, "TEARDOWN %s RTSP/1.0\r\nCSeq: %d\r\nSession: %s\r\n\r\n", r->url, ++r->cseq, r->session);
-                r->ended = true;
+                o.n += rtsp_teardown(r, out + o.n, cap - o.n);
             }
         }
     } else {
@@ -131,5 +130,12 @@ int rtsp_ask_key(rtsp_t *r, char *out, size_t cap) {
     static const char body[] = "wfd_idr_request\r\n";
     say(&o, "SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: %d\r\nSession: %s\r\nContent-Type: text/parameters\r\nContent-Length: %d\r\n\r\n%s",
         ++r->cseq, r->session, (int)sizeof body - 1, body);
+    return o.n;
+}
+
+int rtsp_teardown(rtsp_t *r, char *out, size_t cap) {
+    out_t o = {out, cap, 0};
+    say(&o, "TEARDOWN %s RTSP/1.0\r\nCSeq: %d\r\nSession: %s\r\n\r\n", r->url, ++r->cseq, r->session);
+    r->ended = true;
     return o.n;
 }

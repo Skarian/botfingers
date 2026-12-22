@@ -1,0 +1,136 @@
+#include "app.h"
+#include "esp_http_server.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "nvs.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The home Wi-Fi. There is one radio, so our own network must be on the router's channel: join first, then open it there.
+
+static const char *TAG = "home";
+static EventGroupHandle_t state;
+static wifi_config_t sta;
+static char key[17];
+#define ONLINE BIT0
+
+void home_save(const char *ssid, const char *password) {
+    nvs_handle_t h;
+    ESP_ERROR_CHECK(nvs_open("board", NVS_READWRITE, &h));
+    ESP_ERROR_CHECK(nvs_set_str(h, "ssid", ssid));
+    ESP_ERROR_CHECK(nvs_set_str(h, "password", password));
+    ESP_ERROR_CHECK(nvs_commit(h));
+    nvs_close(h);
+}
+
+static bool load(void) {
+    nvs_handle_t h;
+    if (nvs_open("board", NVS_READWRITE, &h) != ESP_OK) return false;
+    size_t a = sizeof sta.sta.ssid, b = sizeof sta.sta.password, c = sizeof key;
+    bool ok = nvs_get_str(h, "ssid", (char *)sta.sta.ssid, &a) == ESP_OK && nvs_get_str(h, "password", (char *)sta.sta.password, &b) == ESP_OK;
+    if (nvs_get_str(h, "key", key, &c) != ESP_OK) {
+        snprintf(key, sizeof key, "%08lx%08lx", esp_random(), esp_random());
+        nvs_set_str(h, "key", key);
+        nvs_commit(h);
+    }
+    nvs_close(h);
+    return ok;
+}
+
+static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ESP_LOGI(TAG, "on the home Wi-Fi: http://" IPSTR "/picture.jpg?key=%s", IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip), key);
+        xEventGroupSetBits(state, ONLINE);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "off the home Wi-Fi, reason %d", ((wifi_event_sta_disconnected_t *)data)->reason);
+        xEventGroupClearBits(state, ONLINE);
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_BEACON_TIMEOUT) ESP_LOGW(TAG, "the router's beacons are missing");
+}
+
+// Of the three channels that do not overlap, the one where other networks are fewest and weakest.
+static uint8_t quietest(void) {
+    static wifi_ap_record_t r[40];
+    uint16_t n = sizeof r / sizeof *r;
+    float busy[3] = {0};
+    wifi_scan_config_t scan = {.show_hidden = true};
+    if (esp_wifi_scan_start(&scan, true) != ESP_OK || esp_wifi_scan_get_ap_records(&n, r) != ESP_OK) return CHANNEL;
+    for (int i = 0; i < n; i++)
+        for (int c = 0; c < 3; c++) {
+            int apart = abs(r[i].primary - (1 + 5 * c));
+            if (apart < 5 && r[i].rssi > -95) busy[c] += (95 + r[i].rssi) * (5 - apart) / 5.f;
+        }
+    ESP_LOGI(TAG, "%d networks; channel 1: %.0f, 6: %.0f, 11: %.0f", n, busy[0], busy[1], busy[2]);
+    int best = 0;
+    for (int c = 1; c < 3; c++)
+        if (busy[c] < busy[best]) best = c;
+    return 1 + 5 * best;
+}
+
+uint8_t home_join(void) {
+    state = xEventGroupCreate();
+    esp_netif_create_default_wifi_sta();
+    bool known = load();
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    if (!known) {
+        ESP_LOGI(TAG, "no home Wi-Fi set");
+        return quietest();
+    }
+    esp_event_handler_instance_t a, b;
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event, NULL, &a));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event, NULL, &b));
+    sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN; // the strongest of several access points
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
+    esp_wifi_connect();
+    wifi_ap_record_t ap;
+    if (!(xEventGroupWaitBits(state, ONLINE, false, true, pdMS_TO_TICKS(20000)) & ONLINE) || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        ESP_LOGE(TAG, "the home Wi-Fi does not let us in");
+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, a);
+        esp_wifi_disconnect();
+        return quietest();
+    }
+    // Looking for it again must not take the radio through all channels while a phone streams.
+    sta.sta.scan_method = WIFI_FAST_SCAN;
+    sta.sta.channel = ap.primary;
+    esp_wifi_set_config(WIFI_IF_STA, &sta);
+    ESP_LOGI(TAG, "the router is on channel %d, %d dBm", ap.primary, ap.rssi);
+    return ap.primary;
+}
+
+bool home_online(void) { return state && xEventGroupGetBits(state) & ONLINE; }
+
+int home_signal(void) {
+    wifi_ap_record_t ap;
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+}
+
+static esp_err_t picture(httpd_req_t *r) {
+    char q[64], k[sizeof key] = "";
+    if (httpd_req_get_url_query_str(r, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "key", k, sizeof k) != ESP_OK || strcmp(k, key))
+        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "wrong key");
+    size_t n;
+    const uint8_t *d = screen_jpeg(&n);
+    if (!n) return httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "no picture yet");
+    httpd_resp_set_type(r, "image/jpeg");
+    return httpd_resp_send(r, (const char *)d, n);
+}
+
+void home_serve(void) {
+    httpd_handle_t s;
+    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+    c.stack_size = 6144;
+    c.core_id = 0;
+    c.max_open_sockets = 2;
+    c.lru_purge_enable = true;
+    httpd_uri_t u = {.uri = "/picture.jpg", .method = HTTP_GET, .handler = picture};
+    ESP_ERROR_CHECK(httpd_start(&s, &c));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s, &u));
+}

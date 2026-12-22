@@ -33,5 +33,11 @@ int main(void) {
     say(&r, "GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: 5\r\n\r\n");
     assert(!strcmp(out, "RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n"));
     assert(say(&r, "RTSP/1.0 454 Session Not Found\r\nCSeq: 9\r\n\r\n") == -1);
+    // It asks to stop: first the answer, then our end of the session.
+    static rtsp_t e = {.cseq = 7, .url = "rtsp://x/streamid=0", .session = "42"};
+    const char stop[] = "SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: 9\r\nContent-Length: 30\r\n\r\nwfd_trigger_method: TEARDOWN\r\n";
+    int n = say(&e, stop);
+    assert(!strcmp(out, "RTSP/1.0 200 OK\r\nCSeq: 9\r\n\r\nTEARDOWN rtsp://x/streamid=0 RTSP/1.0\r\nCSeq: 8\r\nSession: 42\r\n\r\n"));
+    assert(n == (int)strlen(out) && e.ended);
     puts("ok");
 }

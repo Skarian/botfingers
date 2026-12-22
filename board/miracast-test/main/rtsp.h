@@ -17,3 +17,5 @@ size_t rtsp_message(const char *buf, size_t len);
 int rtsp_handle(rtsp_t *r, const char *msg, char *out, size_t cap);
 // Writes a request for a key frame, and returns its length.
 int rtsp_ask_key(rtsp_t *r, char *out, size_t cap);
+// Writes our own end of the session, and returns its length.
+int rtsp_teardown(rtsp_t *r, char *out, size_t cap);
