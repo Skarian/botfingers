@@ -2,6 +2,20 @@
 //! are written as zeros.
 use std::io::Write;
 
+/// Puts a picture's planes one after the other.
+fn planes(d: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len());
+    for (start, n) in [(0, 16), (256, 8), (320, 8)] {
+        for y in 0..h * n / 16 {
+            for x in 0..w / 16 {
+                let at = (y / n * (w / 16) + x) * 384 + start + y % n * n;
+                out.extend_from_slice(&d[at..at + n]);
+            }
+        }
+    }
+    out
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let mut d = std::fs::read(&a[1]).unwrap();
@@ -18,7 +32,8 @@ fn main() {
             Ok(true) => {
                 n += 1;
                 if let Some(o) = &mut out {
-                    o.write_all(dec.picture().0).unwrap();
+                    let (d, s) = dec.picture();
+                    o.write_all(&planes(d, s.width, s.height)).unwrap();
                 }
             }
             Ok(false) => {}

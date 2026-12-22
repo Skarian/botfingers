@@ -10,10 +10,11 @@ mod bits;
 mod cavlc;
 mod maker;
 mod pixels;
+mod words;
 
 use bits::Bits;
 use maker::{Fast, Maker, Slice};
-use pixels::Plane;
+use pixels::Picture;
 
 /// The widest and largest picture, in macroblocks of 16x16 pixels.
 pub const MAX_WIDE: usize = 120;
@@ -92,7 +93,9 @@ impl<'a> Decoder<'a> {
         width.div_ceil(16) * height.div_ceil(16) * 384
     }
 
+    /// The pictures must begin on a word boundary; on a cache line is best.
     pub fn new(first: &'a mut [u8], second: &'a mut [u8], fast: &'a mut WorkMemory) -> Self {
+        assert!(first.as_ptr() as usize & 3 == 0 && second.as_ptr() as usize & 3 == 0);
         Decoder {
             pics: [first, second],
             f: fast,
@@ -109,7 +112,8 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// The last finished picture: Y, then U, then V, without gaps. Its size is a multiple of 16.
+    /// The last finished picture, macroblock by macroblock from the top left: 16 rows of 16 pixels Y, then
+    /// 8 rows of 8 pixels U, then the same of V. Its size is a multiple of 16.
     pub fn picture(&self) -> (&[u8], Size) {
         let s = self.sps.unwrap_or_default();
         (&self.pics[self.shown][..s.wide * s.high * 384], Size { width: s.wide * 16, height: s.high * 16 })
@@ -329,9 +333,7 @@ impl<'a> Decoder<'a> {
         let (one, two) = self.pics.split_at_mut(1);
         let (from, to) = if self.last == 0 { (&*one[0], &mut *two[0]) } else { (&*two[0], &mut *one[0]) };
         let total = sps.wide * sps.high;
-        let luma = total * 256;
-        let chroma = |at: usize| Plane { d: &from[at..at + luma / 4], w: sps.wide * 8, h: sps.high * 8 };
-        let from = [Plane { d: &from[..luma], w: sps.wide * 16, h: sps.high * 16 }, chroma(luma), chroma(luma / 4 * 5)];
+        let from = Picture { d: &from[..total * 384], wide: sps.wide, high: sps.high };
         let mut m = Maker::new(self.f, from, &mut to[..total * 384], first, s, self.slice_no);
         let mut at = first;
         while b.more() {
@@ -340,9 +342,7 @@ impl<'a> Decoder<'a> {
                 if skip > total - at {
                     return Err(Damaged);
                 }
-                for _ in 0..skip {
-                    m.skipped();
-                }
+                m.skip(skip);
                 at += skip;
                 if !b.more() {
                     break;

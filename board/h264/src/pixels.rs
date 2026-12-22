@@ -1,5 +1,7 @@
 //! Everything that makes pixels. A macroblock is built in a small buffer with a border: `S` bytes
-//! per row, the picture's neighbouring pixels in the row above and the column to the left.
+//! per row, the picture's neighbouring pixels in the rows above and the columns to the left.
+
+use crate::words;
 
 pub const S: usize = 32;
 
@@ -313,32 +315,51 @@ pub fn intra_whole(b: &mut [u8], p: usize, n: usize, kind: u8, top: bool, left: 
     true
 }
 
-/// One plane of a picture.
+/// A picture stored macroblock by macroblock: for each 16x16 pixels of Y, 8x8 of U and 8x8 of V.
+/// Its memory is slow, and this way a macroblock is one piece of it.
 #[derive(Clone, Copy)]
-pub struct Plane<'a> {
+pub struct Picture<'a> {
     pub d: &'a [u8],
-    pub w: usize,
-    pub h: usize,
+    pub wide: usize,
+    pub high: usize,
 }
+pub const BLOCK: usize = 384;
+/// Where Y, U and V begin in a macroblock.
+pub const PLANE: [usize; 3] = [0, 256, 320];
 
-impl<'a> Plane<'a> {
-    /// `w` x `h` pixels from (x, y) as a slice and its row length; outside the picture its edge repeats.
+#[repr(align(4))]
+struct Area([u8; S * 21]);
+
+impl Picture<'_> {
+    /// Copies `w` x `h` pixels from (x, y) of a plane with `N` pixels per macroblock to `b` and returns
+    /// where they begin: up to three pixels after `p`, because it copies whole words. Outside the
+    /// picture its edge repeats.
     #[inline(always)]
-    fn area<'t>(&self, x: i32, y: i32, w: usize, h: usize, tmp: &'t mut [u8; 24 * 21]) -> (&'t [u8], usize)
-    where
-        'a: 't,
-    {
-        if x >= 0 && y >= 0 && x as usize + w <= self.w && y as usize + h <= self.h {
-            let at = y as usize * self.w + x as usize;
-            return (&self.d[at..at + (h - 1) * self.w + w], self.w);
+    fn area<const N: usize>(&self, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) -> usize {
+        let (right, bottom) = ((self.wide * N) as i32, (self.high * N) as i32);
+        let place = |x: usize| x / N * BLOCK + x % N;
+        let mut rows = [0; 21];
+        for (j, r) in rows[..h].iter_mut().enumerate() {
+            let y = (y + j as i32).clamp(0, bottom - 1) as usize;
+            *r = y / N * self.wide * BLOCK + PLANE[plane] + y % N * N;
         }
-        for j in 0..h {
-            let row = (y + j as i32).clamp(0, self.h as i32 - 1) as usize * self.w;
+        if x < 0 || x + w as i32 > right {
             for i in 0..w {
-                tmp[j * 24 + i] = self.d[row + (x + i as i32).clamp(0, self.w as i32 - 1) as usize];
+                let col = place((x + i as i32).clamp(0, right - 1) as usize);
+                for (j, r) in rows[..h].iter().enumerate() {
+                    b[p + j * S + i] = self.d[r + col];
+                }
+            }
+            return p;
+        }
+        let odd = x as usize & 3;
+        for i in (0..odd + w).step_by(4) {
+            let col = place(x as usize - odd + i);
+            for (j, r) in rows[..h].iter().enumerate() {
+                words::copy::<1>(b, p + j * S + i, self.d, r + col);
             }
         }
-        (&tmp[..], 24)
+        p + odd
     }
 }
 
@@ -347,11 +368,6 @@ fn tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
     a + f - 5 * (b + e) + 20 * (c + d)
 }
 
-fn copy(s: &[u8], ss: usize, w: usize, h: usize, b: &mut [u8], p: usize) {
-    for y in 0..h {
-        b[p + y * S..p + y * S + w].copy_from_slice(&s[y * ss..y * ss + w]);
-    }
-}
 fn average(b: &mut [u8], p: usize, s: &[u8], ss: usize, w: usize, h: usize) {
     for y in 0..h {
         for (o, &v) in b[p + y * S..p + y * S + w].iter_mut().zip(&s[y * ss..y * ss + w]) {
@@ -360,28 +376,28 @@ fn average(b: &mut [u8], p: usize, s: &[u8], ss: usize, w: usize, h: usize) {
     }
 }
 /// Half-pixel to the right of `s`, which starts two pixels early.
-fn half_h(s: &[u8], ss: usize, w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
+fn half_h(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
     for y in 0..h {
-        let r = &s[y * ss..y * ss + w + 5];
+        let r = &s[y * S..y * S + w + 5];
         for (o, r) in b[p + y * bs..p + y * bs + w].iter_mut().zip(r.windows(6)) {
             *o = clip((tap(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32, r[4] as i32, r[5] as i32) + 16) >> 5);
         }
     }
 }
 /// Half-pixel below `s`, which starts two rows early.
-fn half_v(s: &[u8], ss: usize, w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
+fn half_v(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
     for y in 0..h {
-        let r: [&[u8]; 6] = core::array::from_fn(|i| &s[(y + i) * ss..(y + i) * ss + w]);
+        let r: [&[u8]; 6] = core::array::from_fn(|i| &s[(y + i) * S..(y + i) * S + w]);
         for (x, o) in b[p + y * bs..p + y * bs + w].iter_mut().enumerate() {
             *o = clip((tap(r[0][x] as i32, r[1][x] as i32, r[2][x] as i32, r[3][x] as i32, r[4][x] as i32, r[5][x] as i32) + 16) >> 5);
         }
     }
 }
 /// Half-pixel both ways; `s` starts two early both ways.
-fn half_hv(s: &[u8], ss: usize, w: usize, h: usize, b: &mut [u8], p: usize) {
+fn half_hv(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize) {
     let mut mid = [0i16; 16 * 21];
     for y in 0..h + 5 {
-        let r = &s[y * ss..y * ss + w + 5];
+        let r = &s[y * S..y * S + w + 5];
         for (o, r) in mid[y * 16..y * 16 + w].iter_mut().zip(r.windows(6)) {
             *o = tap(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32, r[4] as i32, r[5] as i32) as i16;
         }
@@ -394,62 +410,79 @@ fn half_hv(s: &[u8], ss: usize, w: usize, h: usize, b: &mut [u8], p: usize) {
     }
 }
 
-/// Moves a block of luma: (x, y) in quarter pixels of the picture.
-pub fn move_luma(from: Plane, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
-    let (fx, fy, x, y) = (x & 3, y & 3, x >> 2, y >> 2);
-    let mut tmp = [0u8; 24 * 21];
-    if fx == 0 && fy == 0 {
-        let (s, ss) = from.area(x, y, w, h, &mut tmp);
-        return copy(s, ss, w, h, b, p);
+/// Copies whole pixels.
+fn copy<const N: usize>(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+    if x & 3 == 0 && w > 2 && x >= 0 && x as usize + w <= from.wide * N {
+        from.area::<N>(plane, x, y, w, h, b, p);
+        return;
     }
-    let (s, ss) = from.area(x - 2, y - 2, w + 5, h + 5, &mut tmp);
-    let (row, col) = (2 * ss, 2); // from the start of s to the block's own pixels
+    let mut a = Area([0; S * 21]);
+    let s = from.area::<N>(plane, x, y, w, h, &mut a.0, 0);
+    for y in 0..h {
+        if w > 2 {
+            words::copy_any(b, p + y * S, &a.0, s + y * S, w);
+        } else {
+            b[p + y * S..][..w].copy_from_slice(&a.0[s + y * S..][..w]);
+        }
+    }
+}
+
+/// Moves a block of luma: (x, y) in quarter pixels of the picture.
+pub fn move_luma(from: Picture, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+    let (fx, fy, x, y) = (x & 3, y & 3, x >> 2, y >> 2);
+    if fx == 0 && fy == 0 {
+        return copy::<16>(from, 0, x, y, w, h, b, p);
+    }
+    let mut a = Area([0; S * 21]);
+    let s = from.area::<16>(0, x - 2, y - 2, w + 5, h + 5, &mut a.0, 0);
+    let s = &a.0[s..];
+    let (row, col) = (2 * S, 2); // from the start of s to the block's own pixels
     let mut other = [0u8; 256];
     match (fx, fy) {
         (_, 0) => {
-            half_h(&s[row..], ss, w, h, b, p, S);
+            half_h(&s[row..], w, h, b, p, S);
             if fx != 2 {
-                average(b, p, &s[row + col + (fx == 3) as usize..], ss, w, h);
+                average(b, p, &s[row + col + (fx == 3) as usize..], S, w, h);
             }
         }
         (0, _) => {
-            half_v(&s[col..], ss, w, h, b, p, S);
+            half_v(&s[col..], w, h, b, p, S);
             if fy != 2 {
-                average(b, p, &s[row + col + (fy == 3) as usize * ss..], ss, w, h);
+                average(b, p, &s[row + col + (fy == 3) as usize * S..], S, w, h);
             }
         }
-        (2, 2) => half_hv(s, ss, w, h, b, p),
+        (2, 2) => half_hv(s, w, h, b, p),
         (2, _) => {
-            half_hv(s, ss, w, h, b, p);
-            half_h(&s[row + (fy == 3) as usize * ss..], ss, w, h, &mut other, 0, 16);
+            half_hv(s, w, h, b, p);
+            half_h(&s[row + (fy == 3) as usize * S..], w, h, &mut other, 0, 16);
             average(b, p, &other, 16, w, h);
         }
         (_, 2) => {
-            half_hv(s, ss, w, h, b, p);
-            half_v(&s[col + (fx == 3) as usize..], ss, w, h, &mut other, 0, 16);
+            half_hv(s, w, h, b, p);
+            half_v(&s[col + (fx == 3) as usize..], w, h, &mut other, 0, 16);
             average(b, p, &other, 16, w, h);
         }
         _ => {
-            half_h(&s[row + (fy == 3) as usize * ss..], ss, w, h, b, p, S);
-            half_v(&s[col + (fx == 3) as usize..], ss, w, h, &mut other, 0, 16);
+            half_h(&s[row + (fy == 3) as usize * S..], w, h, b, p, S);
+            half_v(&s[col + (fx == 3) as usize..], w, h, &mut other, 0, 16);
             average(b, p, &other, 16, w, h);
         }
     }
 }
 
-/// Moves a block of chroma: (x, y) in eighths of a pixel.
-pub fn move_chroma(from: Plane, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+/// Moves a block of chroma: (x, y) in eighths of a pixel; `plane` is 1 for U, 2 for V.
+pub fn move_chroma(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
     let (fx, fy, x, y) = ((x & 7) as u32, (y & 7) as u32, x >> 3, y >> 3);
-    let mut tmp = [0u8; 24 * 21];
     if fx == 0 && fy == 0 {
-        let (s, ss) = from.area(x, y, w, h, &mut tmp);
-        return copy(s, ss, w, h, b, p);
+        return copy::<8>(from, plane, x, y, w, h, b, p);
     }
-    let (s, ss) = from.area(x, y, w + 1, h + 1, &mut tmp);
+    let mut a = Area([0; S * 21]);
+    let s = from.area::<8>(plane, x, y, w + 1, h + 1, &mut a.0, 0);
+    let s = &a.0[s..];
     let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
     for j in 0..h {
-        let (r, n) = (&s[j * ss..j * ss + w + 1], &s[(j + 1) * ss..(j + 1) * ss + w + 1]);
-        for (i, o) in b[p + j * S..p + j * S + w].iter_mut().enumerate() {
+        let (r, n) = (&s[j * S..][..w + 1], &s[(j + 1) * S..][..w + 1]);
+        for (i, o) in b[p + j * S..][..w].iter_mut().enumerate() {
             *o = ((k[0] * r[i] as u32 + k[1] * r[i + 1] as u32 + k[2] * n[i] as u32 + k[3] * n[i + 1] as u32 + 32) >> 6) as u8;
         }
     }
@@ -483,12 +516,28 @@ impl Edge {
     }
 }
 
-/// Smooths one edge at `at`: `across` steps over it, `along` follows it. `bs` has a strength for each
-/// quarter of the edge, of `n` pixels each (4 for luma, 2 for chroma).
-pub fn smooth(d: &mut [u8], at: usize, across: usize, along: usize, n: usize, bs: &[u8; 4], e: &Edge) {
-    let luma = n == 4;
-    for (k, &bs) in bs.iter().enumerate() {
-        if bs == 0 {
+/// Whether four rows of pixels do not change across the edge: smoothing would leave them as they are.
+/// Most of a screen is like that.
+#[inline(always)]
+fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
+    if UPRIGHT {
+        (0..4).all(|i| {
+            let w = words::word(d, at + i * S);
+            w == words::word(d, at + i * S - 4) && w == w.rotate_left(8)
+        })
+    } else {
+        let w = words::word(d, at - 4 * S);
+        (1..8).all(|i| w == words::word(d, at - 4 * S + i * S))
+    }
+}
+
+/// Smooths one edge, upright or level, whose far side begins at `at`. `bs` has a strength for each
+/// quarter of the edge.
+pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs: [u8; 4], e: &Edge) {
+    let (across, along) = if UPRIGHT { (1, S) } else { (S, 1) };
+    let n = if LUMA { 4 } else { 2 };
+    for (k, bs) in bs.into_iter().enumerate() {
+        if bs == 0 || (LUMA && flat::<UPRIGHT>(d, at + k * 4 * along)) {
             continue;
         }
         for i in 0..n {
@@ -498,7 +547,7 @@ pub fn smooth(d: &mut [u8], at: usize, across: usize, along: usize, n: usize, bs
             if (p0 - q0).abs() >= e.alpha || (p1 - p0).abs() >= e.beta || (q1 - q0).abs() >= e.beta {
                 continue;
             }
-            if !luma {
+            if !LUMA {
                 if bs == 4 {
                     d[q - across] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
                     d[q] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;

@@ -2,7 +2,7 @@
 
 use crate::bits::Bits;
 use crate::pixels::*;
-use crate::{cavlc, MAX_BLOCKS, MAX_WIDE};
+use crate::{cavlc, words, MAX_BLOCKS, MAX_WIDE};
 
 pub struct Slice {
     pub p: bool,
@@ -27,34 +27,49 @@ struct Info {
     filled: u8, // which of the four 4x4 blocks at this edge have coefficients
 }
 
+/// Small arrays on a word boundary, so that they are set and copied as words.
+#[derive(Clone, Copy)]
+#[repr(align(4))]
+struct Words<T>(T);
+
 /// One side of a macroblock: what neighbours need of its bottom row or right column.
 #[derive(Clone, Copy)]
+#[repr(C, align(4))]
 struct Side {
-    info: Info,
-    count: [u8; 4],
-    count_c: [[u8; 2]; 2],
-    mode: [i8; 4], // of the 4x4 blocks; 2 for every other kind of macroblock
-    mv: [Mv; 4],
     y: [u8; 16],
     c: [[u8; 8]; 2],
+    mv: [Mv; 4],
+    count: [u8; 4],
+    mode: [i8; 4], // of the 4x4 blocks; 2 for every other kind of macroblock
+    count_c: [[u8; 2]; 2],
+    info: Info,
 }
 const SIDE: Side = Side {
-    info: Info { slice: 255, intra: false, still: false, qp: 0, filled: 0 },
-    count: [0; 4],
-    count_c: [[0; 2]; 2],
-    mode: [2; 4],
-    mv: [[0; 2]; 4],
     y: [0; 16],
     c: [[0; 8]; 2],
+    mv: [[0; 2]; 4],
+    count: [0; 4],
+    mode: [2; 4],
+    count_c: [[0; 2]; 2],
+    info: Info { slice: 255, intra: false, still: false, qp: 0, filled: 0 },
 };
 
+/// The macroblock above and to the left: only its last pixels and vector matter.
+#[derive(Clone, Copy)]
+struct Corner {
+    info: Info,
+    mv: Mv,
+    pixels: [u8; 3],
+}
+
 /// The decoder's working memory, about 17 KB: it belongs in the fastest memory.
+#[repr(C, align(16))]
 pub struct Fast {
     above: [Side; MAX_WIDE],
     left: Side,
-    corner: Side,
-    y: [u8; S * 17],
-    c: [u8; S * 9],
+    corner: Corner,
+    y: Words<[u8; S * 20]>,
+    c: Words<[u8; S * 10]>,
     block4: [i32; 16],
     block8: [i32; 64],
     pub stale: [u8; MAX_BLOCKS],
@@ -64,9 +79,9 @@ impl Fast {
         Fast {
             above: [SIDE; MAX_WIDE],
             left: SIDE,
-            corner: SIDE,
-            y: [0; S * 17],
-            c: [0; S * 9],
+            corner: Corner { info: SIDE.info, mv: [0; 2], pixels: [0; 3] },
+            y: Words([0; S * 20]),
+            c: Words([0; S * 10]),
             block4: [0; 16],
             block8: [0; 64],
             stale: [1; MAX_BLOCKS],
@@ -89,8 +104,9 @@ impl Default for Fast {
     }
 }
 
-const Y0: usize = S + 8; // the macroblock's first pixel in Fast::y
-const C0: [usize; 2] = [S + 8, S + 24]; // and in Fast::c, for U and V
+/// The macroblock's first pixel in Fast::y, and in Fast::c for U and V.
+const Y0: usize = 4 * S + 8;
+const C0: [usize; 2] = [2 * S + 8, 2 * S + 24];
 
 /// Position of a 4x4 block in decoding order, and back.
 const BLOCK_X: [usize; 16] = [0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3];
@@ -170,13 +186,26 @@ fn chroma_qp(qp: i32, offset: i32) -> i32 {
     if q < 30 { q } else { CHROMA_QP[q as usize - 30] as i32 }
 }
 
+/// How strongly to smooth each quarter of each edge: upright ones from the left, then level ones from
+/// the top. `qp` is the quality of the neighbours on the left and above.
+struct Edges {
+    strength: [[[u8; 4]; 4]; 2],
+    qp: [i32; 2],
+}
+impl Edges {
+    fn any(&self) -> bool {
+        self.strength != [[[0; 4]; 4]; 2]
+    }
+}
+
 pub struct Maker<'a> {
     f: &'a mut Fast,
-    from: [Plane<'a>; 3],
+    from: Picture<'a>,
     to: &'a mut [u8],
     wide: usize,
     x: usize,
     y: usize,
+    at: usize,
     s: Slice,
     slice: u8,
     // Which neighbours are in this slice: left, above, above right, above left.
@@ -185,18 +214,19 @@ pub struct Maker<'a> {
     c: bool,
     d: bool,
     // The current macroblock, by 4x4 block from the top left.
-    count: [u8; 16],
-    count_c: [[u8; 4]; 2],
-    mode: [i8; 16],
-    mv: [Mv; 16],
+    count: Words<[u8; 16]>,
+    count_c: Words<[[u8; 4]; 2]>,
+    mode: Words<[i8; 16]>,
+    mv: Words<[Mv; 16]>,
     filled: u16,
     intra: bool,
-    eights: bool,
+    eights: bool, // 8x8 transform
+    parts: bool,  // more than one vector
 }
 
 impl<'a> Maker<'a> {
-    pub fn new(f: &'a mut Fast, from: [Plane<'a>; 3], to: &'a mut [u8], first: usize, s: Slice, slice: u8) -> Self {
-        let wide = from[0].w / 16;
+    pub fn new(f: &'a mut Fast, from: Picture<'a>, to: &'a mut [u8], first: usize, s: Slice, slice: u8) -> Self {
+        let wide = from.wide;
         Maker {
             f,
             from,
@@ -204,19 +234,21 @@ impl<'a> Maker<'a> {
             wide,
             x: first % wide,
             y: first / wide,
+            at: first,
             s,
             slice,
             a: false,
             b: false,
             c: false,
             d: false,
-            count: [0; 16],
-            count_c: [[0; 4]; 2],
-            mode: [2; 16],
-            mv: [[0; 2]; 16],
+            count: Words([0; 16]),
+            count_c: Words([[0; 4]; 2]),
+            mode: Words([2; 16]),
+            mv: Words([[0; 2]; 16]),
             filled: 0,
             intra: false,
             eights: false,
+            parts: false,
         }
     }
     fn begin(&mut self) {
@@ -228,17 +260,14 @@ impl<'a> Maker<'a> {
         self.filled = 0;
         self.intra = false;
         self.eights = false;
+        self.parts = false;
     }
-    fn at(&self) -> usize {
-        self.y * self.wide + self.x
-    }
-    /// Where this macroblock is in a plane of the new picture, and the plane's row length.
-    #[inline(always)]
-    fn place(&self, plane: usize) -> (usize, usize) {
-        let luma = self.wide * self.from[0].h * 16;
-        match plane {
-            0 => ((self.y * self.wide * 16 + self.x) * 16, self.wide * 16),
-            _ => (luma + luma / 4 * (plane - 1) + (self.y * self.wide * 8 + self.x) * 8, self.wide * 8),
+    fn advance(&mut self) {
+        self.at += 1;
+        self.x += 1;
+        if self.x == self.wide {
+            self.x = 0;
+            self.y += 1;
         }
     }
 
@@ -249,11 +278,11 @@ impl<'a> Maker<'a> {
     #[inline(always)]
     fn neighbour(&self, x: i32, y: i32) -> Option<(bool, Mv)> {
         let (side, i, there) = match (x, y) {
-            (-1, -1) => (&self.f.corner, 3, self.d),
+            (-1, -1) => return self.d.then_some((self.f.corner.info.intra, self.f.corner.mv)),
             (-1, _) => (&self.f.left, y as usize, self.a),
             (4, -1) => (&self.f.above[(self.x + 1).min(MAX_WIDE - 1)], 0, self.c),
             (_, -1) => (&self.f.above[self.x], x as usize, self.b),
-            _ => return Some((false, self.mv[(y * 4 + x) as usize])),
+            _ => return Some((false, self.mv.0[(y * 4 + x) as usize])),
         };
         there.then(|| (side.info.intra, side.mv[i]))
     }
@@ -286,29 +315,46 @@ impl<'a> Maker<'a> {
     fn read_mv(&mut self, b: &mut Bits, (x, y, w, h): Part, side: u8) {
         let p = self.predict(x as i32, y as i32, w as i32, side);
         let mv = [p[0].wrapping_add(b.se() as i16), p[1].wrapping_add(b.se() as i16)];
-        for r in self.mv[y * 4..(y + h) * 4].chunks_exact_mut(4) {
+        for r in self.mv.0[y * 4..(y + h) * 4].chunks_exact_mut(4) {
             r[x..x + w].fill(mv);
         }
     }
     fn motion(&mut self, (x, y, w, h): Part) {
-        let mv = self.mv[y * 4 + x];
+        let mv = self.mv.0[y * 4 + x];
         let px = ((self.x * 16 + x * 4) * 4) as i32 + mv[0] as i32;
         let py = ((self.y * 16 + y * 4) * 4) as i32 + mv[1] as i32;
-        move_luma(self.from[0], px, py, w * 4, h * 4, &mut self.f.y, Y0 + y * 4 * S + x * 4);
+        move_luma(self.from, px, py, w * 4, h * 4, &mut self.f.y.0, Y0 + y * 4 * S + x * 4);
         for i in 0..2 {
-            move_chroma(self.from[1 + i], px, py, w * 2, h * 2, &mut self.f.c, C0[i] + y * 2 * S + x * 2);
+            move_chroma(self.from, 1 + i, px, py, w * 2, h * 2, &mut self.f.c.0, C0[i] + y * 2 * S + x * 2);
         }
     }
 
-    /// A macroblock the stream says nothing about: it moves with its neighbours.
-    pub fn skipped(&mut self) {
+    /// Macroblocks the stream says nothing about.
+    pub fn skip(&mut self, n: usize) {
+        for _ in 0..n {
+            // Between neighbours that stand still it stands still too. Nothing is left to do for it
+            // when the picture already has it.
+            let (l, t) = (&mut self.f.left.info, &mut self.f.above[self.x].info);
+            let rests = |i: &Info| i.still && i.slice == self.slice;
+            if self.x > 0 && rests(l) && rests(t) && self.f.stale[self.at] == 0 {
+                self.f.corner.info = *t;
+                self.f.corner.mv = [0; 2];
+                (l.qp, t.qp) = (self.s.qp as u8, self.s.qp as u8);
+                self.advance();
+            } else {
+                self.skipped();
+            }
+        }
+    }
+    /// It moves with its neighbours.
+    fn skipped(&mut self) {
         self.begin();
         let mv = match (self.neighbour(-1, 0), self.neighbour(0, -1)) {
             (Some(a), Some(b)) if a != (false, [0; 2]) && b != (false, [0; 2]) => self.predict(0, 0, 4, 0),
             _ => [0; 2],
         };
-        self.mv = [mv; 16];
-        self.mode = [2; 16];
+        self.mv.0 = [mv; 16];
+        self.mode.0 = [2; 16];
         self.empty();
         if mv == [0; 2] {
             self.still();
@@ -318,144 +364,208 @@ impl<'a> Maker<'a> {
         }
     }
     fn empty(&mut self) {
-        self.count = [0; 16];
-        self.count_c = [[0; 4]; 2];
+        self.count.0 = [0; 16];
+        self.count_c.0 = [[0; 4]; 2];
     }
 
     /// The macroblock is the same as in the last picture.
     fn still(&mut self) {
-        let at = self.at();
-        if self.f.stale[at] != 0 {
-            self.f.stale[at] = 0;
-            for p in 0..3 {
-                let (to, row) = self.place(p);
-                let n = if p == 0 { 16 } else { 8 };
-                let from = self.y * n * row + self.x * n;
-                for y in 0..n {
-                    self.to[to + y * row..][..n].copy_from_slice(&self.from[p].d[from + y * row..][..n]);
-                }
+        let at = self.at * BLOCK;
+        if self.f.stale[self.at] != 0 {
+            self.f.stale[self.at] = 0;
+            for i in (at..at + BLOCK).step_by(16) {
+                words::copy::<4>(self.to, i, self.from.d, i);
             }
         }
+        let edges = self.edges(true);
         self.leave(true);
-    }
-
-    /// Writes the finished macroblock into the picture.
-    fn finish(&mut self) {
-        let at = self.at();
-        self.f.stale[at] = 1;
-        for p in 0..3 {
-            let (to, row) = self.place(p);
-            let (n, src, first) = if p == 0 { (16, &self.f.y[..], Y0) } else { (8, &self.f.c[..], C0[p - 1]) };
-            for y in 0..n {
-                self.to[to + y * row..][..n].copy_from_slice(&src[first + y * S..][..n]);
+        if edges.any() {
+            for y in 0..16 {
+                words::copy::<4>(&mut self.f.y.0, Y0 + y * S, self.to, at + y * 16);
             }
+            for y in 0..8 {
+                words::copy::<2>(&mut self.f.c.0, C0[0] + y * S, self.to, at + PLANE[1] + y * 8);
+                words::copy::<2>(&mut self.f.c.0, C0[1] + y * S, self.to, at + PLANE[2] + y * 8);
+            }
+            self.smooth(&edges);
+            self.store();
         }
-        self.leave(false);
+        self.advance();
     }
 
-    /// Smooths the edges, leaves behind what the next macroblocks need, and moves on.
+    /// Smooths the finished macroblock and writes it into the picture.
+    fn finish(&mut self) {
+        let edges = self.edges(false);
+        self.leave(false);
+        if edges.any() {
+            self.smooth(&edges);
+        }
+        self.store();
+        self.advance();
+    }
+
+    fn store(&mut self) {
+        self.f.stale[self.at] = 1;
+        let at = self.at * BLOCK;
+        for y in 0..16 {
+            words::copy::<4>(self.to, at + y * 16, &self.f.y.0, Y0 + y * S);
+        }
+        for y in 0..8 {
+            words::copy::<2>(self.to, at + PLANE[1] + y * 8, &self.f.c.0, C0[0] + y * S);
+            words::copy::<2>(self.to, at + PLANE[2] + y * 8, &self.f.c.0, C0[1] + y * S);
+        }
+    }
+
+    /// Leaves behind what the next macroblocks need.
     fn leave(&mut self, still: bool) {
-        self.smooth(still);
         let info = Info { slice: self.slice, intra: self.intra, still, qp: self.s.qp as u8, filled: 0 };
         let f = &mut *self.f;
-        f.corner = f.above[self.x];
         let (l, t) = (&mut f.left, &mut f.above[self.x]);
+        f.corner = Corner { info: t.info, mv: t.mv[3], pixels: [t.y[15], t.c[0][7], t.c[1][7]] };
         l.info = info;
         t.info = info;
+        if still {
+            for s in [l, t] {
+                (s.count, s.mode, s.mv, s.count_c) = (SIDE.count, SIDE.mode, SIDE.mv, SIDE.count_c);
+            }
+            return;
+        }
         for i in 0..4 {
             let r = i * 4 + 3;
             l.info.filled |= ((self.filled >> r & 1) as u8) << i;
-            (l.count[i], t.count[i]) = (self.count[r], self.count[12 + i]);
-            (l.mode[i], t.mode[i]) = (self.mode[r], self.mode[12 + i]);
-            (l.mv[i], t.mv[i]) = (self.mv[r], self.mv[12 + i]);
+            (l.count[i], t.count[i]) = (self.count.0[r], self.count.0[12 + i]);
+            (l.mode[i], t.mode[i]) = (self.mode.0[r], self.mode.0[12 + i]);
+            (l.mv[i], t.mv[i]) = (self.mv.0[r], self.mv.0[12 + i]);
         }
         t.info.filled = (self.filled >> 12) as u8;
         for i in 0..2 {
-            let c = &self.count_c[i];
+            let c = &self.count_c.0[i];
             (l.count_c[i], t.count_c[i]) = ([c[1], c[3]], [c[2], c[3]]);
         }
-        if !still {
-            t.y.copy_from_slice(&f.y[Y0 + 15 * S..][..16]);
-            for y in 0..16 {
-                l.y[y] = f.y[Y0 + y * S + 15];
-            }
-            for i in 0..2 {
-                t.c[i].copy_from_slice(&f.c[C0[i] + 7 * S..][..8]);
-                for y in 0..8 {
-                    l.c[i][y] = f.c[C0[i] + y * S + 7];
-                }
-            }
+        words::copy::<4>(&mut t.y, 0, &f.y.0, Y0 + 15 * S);
+        for y in 0..16 {
+            l.y[y] = f.y.0[Y0 + y * S + 15];
         }
-        self.x += 1;
-        if self.x == self.wide {
-            self.x = 0;
-            self.y += 1;
+        for i in 0..2 {
+            words::copy::<2>(&mut t.c[i], 0, &f.c.0, C0[i] + 7 * S);
+            for y in 0..8 {
+                l.c[i][y] = f.c.0[C0[i] + y * S + 7];
+            }
         }
     }
 
-    fn smooth(&mut self, still: bool) {
+    /// Finds which edges to smooth, and how strongly.
+    fn edges(&self, still: bool) -> Edges {
+        let mut e = Edges { strength: [[[0; 4]; 4]; 2], qp: [0; 2] };
         if self.s.smooth == 1 {
-            return;
+            return e;
         }
-        let at = self.at();
-        let within = self.s.smooth == 2;
-        for vertical in [true, false] {
-            let there = if vertical { self.x > 0 && (!within || self.a) } else { self.y > 0 && (!within || self.b) };
-            for edge in 0..4 {
-                let mut bs = [0u8; 4];
-                let mut qp = self.s.qp;
-                if edge == 0 {
-                    if !there {
-                        continue;
-                    }
-                    let n = if vertical { &self.f.left } else { &self.f.above[self.x] };
-                    if still && n.info.still {
-                        continue;
-                    }
-                    qp = n.info.qp as i32;
-                    if self.intra || n.info.intra {
-                        bs = [4; 4];
-                    } else {
-                        for (i, s) in bs.iter_mut().enumerate() {
-                            let me = if vertical { i * 4 } else { i };
-                            *s = strength(self.filled >> me & 1 != 0 || n.info.filled >> i & 1 != 0, self.mv[me], n.mv[i]);
-                        }
-                    }
-                } else if still {
-                    break;
-                } else if self.intra {
-                    bs = [3; 4];
+        let all = self.s.smooth == 0; // otherwise only inside the slice
+        let filled = self.filled;
+        for (dir, (there, n)) in [
+            (self.x > 0 && (all || self.a), &self.f.left),
+            (self.y > 0 && (all || self.b), &self.f.above[self.x]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (along, across) = if dir == 0 { (4, 1) } else { (1, 4) };
+            let bs = &mut e.strength[dir];
+            e.qp[dir] = n.info.qp as i32;
+            if there && !(still && n.info.still) {
+                if self.intra || n.info.intra {
+                    bs[0] = [4; 4];
                 } else {
-                    let (along, across) = if vertical { (4, 1) } else { (1, 4) };
-                    for (i, s) in bs.iter_mut().enumerate() {
+                    for (i, s) in bs[0].iter_mut().enumerate() {
+                        let me = i * along;
+                        *s = strength(filled >> me & 1 != 0 || n.info.filled >> i & 1 != 0, self.mv.0[me], n.mv[i]);
+                    }
+                }
+            }
+            if self.intra {
+                bs[1..].fill([3; 4]);
+            } else if filled != 0 || self.parts {
+                for edge in 1..4 {
+                    for (i, s) in bs[edge].iter_mut().enumerate() {
                         let me = i * along + edge * across;
-                        let filled = self.filled >> me & 1 != 0 || self.filled >> (me - across) & 1 != 0;
-                        *s = strength(filled, self.mv[me], self.mv[me - across]);
+                        let filled = filled >> me & 1 != 0 || filled >> (me - across) & 1 != 0;
+                        *s = strength(filled, self.mv.0[me], self.mv.0[me - across]);
                     }
                 }
-                if bs == [0; 4] {
-                    continue;
+            }
+        }
+        e
+    }
+
+    /// Smooths the macroblock in the small buffer, and the last pixels of its neighbours with it.
+    fn smooth(&mut self, e: &Edges) {
+        let at = self.at * BLOCK;
+        if e.strength[0][0] != [0; 4] {
+            let n = at - BLOCK;
+            for y in 0..16 {
+                words::copy::<1>(&mut self.f.y.0, Y0 + y * S - 4, self.to, n + y * 16 + 12);
+            }
+            for y in 0..8 {
+                words::copy::<1>(&mut self.f.c.0, C0[0] + y * S - 4, self.to, n + PLANE[1] + y * 8 + 4);
+                words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, self.to, n + PLANE[2] + y * 8 + 4);
+            }
+        }
+        self.smooth_way::<true>(&e.strength[0], e.qp[0]);
+        if e.strength[0][0] != [0; 4] {
+            let n = at - BLOCK;
+            self.f.stale[self.at - 1] = 1;
+            for y in 0..16 {
+                words::copy::<1>(self.to, n + y * 16 + 12, &self.f.y.0, Y0 + y * S - 4);
+            }
+            for y in 0..8 {
+                words::copy::<1>(self.to, n + PLANE[1] + y * 8 + 4, &self.f.c.0, C0[0] + y * S - 4);
+                words::copy::<1>(self.to, n + PLANE[2] + y * 8 + 4, &self.f.c.0, C0[1] + y * S - 4);
+            }
+        }
+        if e.strength[1][0] != [0; 4] {
+            let n = at - self.wide * BLOCK;
+            for y in 0..4 {
+                words::copy::<4>(&mut self.f.y.0, Y0 + y * S - 4 * S, self.to, n + (12 + y) * 16);
+            }
+            for y in 0..2 {
+                words::copy::<2>(&mut self.f.c.0, C0[0] + y * S - 2 * S, self.to, n + PLANE[1] + (6 + y) * 8);
+                words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, self.to, n + PLANE[2] + (6 + y) * 8);
+            }
+        }
+        self.smooth_way::<false>(&e.strength[1], e.qp[1]);
+        if e.strength[1][0] != [0; 4] {
+            let n = at - self.wide * BLOCK;
+            self.f.stale[self.at - self.wide] = 1;
+            for y in 0..4 {
+                words::copy::<4>(self.to, n + (12 + y) * 16, &self.f.y.0, Y0 + y * S - 4 * S);
+            }
+            for y in 0..2 {
+                words::copy::<2>(self.to, n + PLANE[1] + (6 + y) * 8, &self.f.c.0, C0[0] + y * S - 2 * S);
+                words::copy::<2>(self.to, n + PLANE[2] + (6 + y) * 8, &self.f.c.0, C0[1] + y * S - 2 * S);
+            }
+        }
+    }
+    fn smooth_way<const UPRIGHT: bool>(&mut self, strength: &[[u8; 4]; 4], next_qp: i32) {
+        let across = if UPRIGHT { 1 } else { S };
+        for (edge, &bs) in strength.iter().enumerate() {
+            if bs == [0; 4] {
+                continue;
+            }
+            let qp = if edge == 0 { next_qp } else { self.s.qp };
+            let new = |a: i32, b: i32| Edge::new((a + b + 1) >> 1, self.s.alpha, self.s.beta);
+            // 8x8 blocks have no luma edge in their middle; chroma has only every other edge.
+            if edge & 1 == 0 || !self.eights {
+                let e = new(self.s.qp, qp);
+                if !e.off() {
+                    smooth::<UPRIGHT, true>(&mut self.f.y.0, Y0 + edge * 4 * across, bs, &e);
                 }
-                let mut touched = false;
-                for p in 0..3 {
-                    // 8x8 blocks have no luma edge in their middle; chroma has only every other edge.
-                    if edge & 1 != 0 && (p > 0 || self.eights) {
-                        continue;
+            }
+            if edge & 1 == 0 {
+                for (p, offset) in C0.into_iter().zip(self.s.chroma_qp) {
+                    let e = new(chroma_qp(self.s.qp, offset), chroma_qp(qp, offset));
+                    if !e.off() {
+                        smooth::<UPRIGHT, false>(&mut self.f.c.0, p + edge * 2 * across, bs, &e);
                     }
-                    let q = |qp| if p == 0 { qp } else { chroma_qp(qp, self.s.chroma_qp[p - 1]) };
-                    let e = Edge::new((q(self.s.qp) + q(qp) + 1) >> 1, self.s.alpha, self.s.beta);
-                    if e.off() {
-                        continue;
-                    }
-                    touched = true;
-                    let (to, row) = self.place(p);
-                    let n = if p == 0 { 4 } else { 2 };
-                    let (across, along) = if vertical { (1, row) } else { (row, 1) };
-                    smooth(self.to, to + edge * n * across, across, along, n, &bs, &e);
-                }
-                if touched && edge == 0 {
-                    self.f.stale[at] = 1;
-                    self.f.stale[if vertical { at - 1 } else { at - self.wide }] = 1;
                 }
             }
         }
@@ -473,8 +583,8 @@ impl<'a> Maker<'a> {
             kind -= 5;
         }
         self.intra = true;
-        self.mv = [[0; 2]; 16];
-        self.mode = [2; 16];
+        self.mv.0 = [[0; 2]; 16];
+        self.mode.0 = [2; 16];
         match kind {
             0 => self.intra_small(b),
             1..=24 => self.intra_large(b, kind - 1),
@@ -484,7 +594,8 @@ impl<'a> Maker<'a> {
     }
 
     fn inter(&mut self, b: &mut Bits, kind: u32) -> Option<()> {
-        self.mode = [2; 16];
+        self.mode.0 = [2; 16];
+        self.parts = kind != 0;
         let mut parts = [(0, 0, 4, 4); 16];
         let mut n = 0;
         let mut small = false; // parts smaller than 8x8 exclude the 8x8 transform
@@ -514,7 +625,7 @@ impl<'a> Maker<'a> {
             }
         }
         let cbp = *CBP_INTER.get(b.ue() as usize)? as u32;
-        if cbp == 0 && kind == 0 && self.mv[0] == [0; 2] {
+        if cbp == 0 && kind == 0 && self.mv.0[0] == [0; 2] {
             self.empty();
             self.still();
             return Some(());
@@ -544,41 +655,41 @@ impl<'a> Maker<'a> {
     /// Puts the neighbours' pixels around the empty macroblock.
     fn borders(&mut self) {
         let f = &mut *self.f;
-        let (x, y) = (self.x, self.y);
-        // Pixels left of or above the macroblock, from the last picture.
-        let last = |p: usize, x: usize, y: usize, n: usize| &self.from[p].d[y * self.from[p].w + x..][..n];
+        // `n` pixels of a plane of another macroblock, from the last picture.
+        let last = |at: usize, p: usize, x: usize, y: usize, n: usize| {
+            &self.from.d[at * BLOCK + PLANE[p] + y * if p == 0 { 16 } else { 8 } + x..][..n]
+        };
+        let (at, up) = (self.at, self.at.wrapping_sub(self.wide));
+        let (y1, c1) = (Y0 - S, C0.map(|c| c - S)); // the row above
         if self.b {
-            let t = &f.above[x];
-            if t.info.still {
-                f.y[8..24].copy_from_slice(last(0, x * 16, y * 16 - 1, 16));
-                f.c[8..16].copy_from_slice(last(1, x * 8, y * 8 - 1, 8));
-                f.c[24..32].copy_from_slice(last(2, x * 8, y * 8 - 1, 8));
-            } else {
-                f.y[8..24].copy_from_slice(&t.y);
-                f.c[8..16].copy_from_slice(&t.c[0]);
-                f.c[24..32].copy_from_slice(&t.c[1]);
+            let t = &f.above[self.x];
+            let still = t.info.still;
+            f.y.0[y1..][..16].copy_from_slice(if still { last(up, 0, 0, 15, 16) } else { &t.y });
+            for i in 0..2 {
+                f.c.0[c1[i]..][..8].copy_from_slice(if still { last(up, 1 + i, 0, 7, 8) } else { &t.c[i] });
             }
         }
         if self.c {
-            let t = &f.above[x + 1];
-            f.y[24..32].copy_from_slice(if t.info.still { last(0, x * 16 + 16, y * 16 - 1, 8) } else { &t.y[..8] });
+            let t = &f.above[self.x + 1];
+            f.y.0[y1 + 16..][..8].copy_from_slice(if t.info.still { last(up + 1, 0, 0, 15, 8) } else { &t.y[..8] });
         }
         if self.d {
             let t = &f.corner;
-            (f.y[7], f.c[7], f.c[23]) = if t.info.still {
-                (last(0, x * 16 - 1, y * 16 - 1, 1)[0], last(1, x * 8 - 1, y * 8 - 1, 1)[0], last(2, x * 8 - 1, y * 8 - 1, 1)[0])
-            } else {
-                (t.y[15], t.c[0][7], t.c[1][7])
-            };
+            let still = t.info.still;
+            f.y.0[y1 - 1] = if still { last(up - 1, 0, 15, 15, 1)[0] } else { t.pixels[0] };
+            for i in 0..2 {
+                f.c.0[c1[i] - 1] = if still { last(up - 1, 1 + i, 7, 7, 1)[0] } else { t.pixels[1 + i] };
+            }
         }
         if self.a {
             let l = &f.left;
-            for i in 0..16 {
-                f.y[Y0 + i * S - 1] = if l.info.still { last(0, x * 16 - 1, y * 16 + i, 1)[0] } else { l.y[i] };
+            let still = l.info.still;
+            for y in 0..16 {
+                f.y.0[Y0 + y * S - 1] = if still { last(at - 1, 0, 15, y, 1)[0] } else { l.y[y] };
             }
-            for p in 0..2 {
-                for i in 0..8 {
-                    f.c[C0[p] + i * S - 1] = if l.info.still { last(1 + p, x * 8 - 1, y * 8 + i, 1)[0] } else { l.c[p][i] };
+            for i in 0..2 {
+                for y in 0..8 {
+                    f.c.0[C0[i] + y * S - 1] = if still { last(at - 1, 1 + i, 7, y, 1)[0] } else { l.c[i][y] };
                 }
             }
         }
@@ -590,8 +701,8 @@ impl<'a> Maker<'a> {
         let n = if self.eights { 2 } else { 1 };
         for i in (0..16).step_by(n * n) {
             let (x, y) = (BLOCK_X[i], BLOCK_Y[i]);
-            let left = if x > 0 { self.mode[y * 4 + x - 1] } else if self.a { self.f.left.mode[y] } else { -1 };
-            let top = if y > 0 { self.mode[y * 4 + x - 4] } else if self.b { self.f.above[self.x].mode[x] } else { -1 };
+            let left = if x > 0 { self.mode.0[y * 4 + x - 1] } else if self.a { self.f.left.mode[y] } else { -1 };
+            let top = if y > 0 { self.mode.0[y * 4 + x - 4] } else if self.b { self.f.above[self.x].mode[x] } else { -1 };
             let likely = if left < 0 || top < 0 { 2 } else { left.min(top) };
             let mode = if b.flag() {
                 likely
@@ -600,7 +711,7 @@ impl<'a> Maker<'a> {
                 m + (m >= likely) as i8
             };
             for r in y..y + n {
-                self.mode[r * 4 + x..r * 4 + x + n].fill(mode);
+                self.mode.0[r * 4 + x..r * 4 + x + n].fill(mode);
             }
         }
         let chroma_mode = b.ue();
@@ -621,8 +732,8 @@ impl<'a> Maker<'a> {
         let chroma_mode = b.ue();
         self.read_qp(b)?;
         self.borders();
-        intra_whole(&mut self.f.y, Y0, 16, (kind & 3) as u8, self.b, self.a, self.d).then_some(())?;
-        self.count = [0; 16];
+        intra_whole(&mut self.f.y.0, Y0, 16, (kind & 3) as u8, self.b, self.a, self.d).then_some(())?;
+        self.count.0 = [0; 16];
         // The sixteen DC coefficients come first, with a transform of their own.
         let mut dc = [0i32; 16];
         let nc = self.expect(0, 0);
@@ -642,9 +753,9 @@ impl<'a> Maker<'a> {
             let (x, y) = (BLOCK_X[i], BLOCK_Y[i]);
             if kind >= 12 {
                 let nc = self.expect(x, y);
-                self.count[y * 4 + x] = after_dc(b, nc, self.s.qp, &mut self.f.block4)?;
+                self.count.0[y * 4 + x] = after_dc(b, nc, self.s.qp, &mut self.f.block4)?;
             }
-            add(self.count[y * 4 + x], dc[y * 4 + x], &mut self.f.block4, &mut self.f.y, Y0 + y * 4 * S + x * 4);
+            add(self.count.0[y * 4 + x], dc[y * 4 + x], &mut self.f.block4, &mut self.f.y.0, Y0 + y * 4 * S + x * 4);
         }
         self.predict_chroma(chroma_mode)?;
         self.chroma(b, kind / 4 % 3)?;
@@ -657,15 +768,15 @@ impl<'a> Maker<'a> {
         let mut d = [0; 384];
         b.bytes(&mut d);
         for y in 0..16 {
-            self.f.y[Y0 + y * S..][..16].copy_from_slice(&d[y * 16..][..16]);
+            self.f.y.0[Y0 + y * S..][..16].copy_from_slice(&d[y * 16..][..16]);
         }
         for p in 0..2 {
             for y in 0..8 {
-                self.f.c[C0[p] + y * S..][..8].copy_from_slice(&d[256 + p * 64 + y * 8..][..8]);
+                self.f.c.0[C0[p] + y * S..][..8].copy_from_slice(&d[256 + p * 64 + y * 8..][..8]);
             }
         }
-        self.count = [16; 16];
-        self.count_c = [[16; 4]; 2];
+        self.count.0 = [16; 16];
+        self.count_c.0 = [[16; 4]; 2];
         // For smoothing these count as quality 0, but the running quality stays.
         let qp = core::mem::replace(&mut self.s.qp, 0);
         self.finish();
@@ -676,14 +787,14 @@ impl<'a> Maker<'a> {
     /// How many coefficients the neighbours suggest for a luma block.
     #[inline(always)]
     fn expect(&self, x: usize, y: usize) -> i32 {
-        let a = if x > 0 { self.count[y * 4 + x - 1] as i32 } else if self.a { self.f.left.count[y] as i32 } else { -1 };
-        let b = if y > 0 { self.count[y * 4 + x - 4] as i32 } else if self.b { self.f.above[self.x].count[x] as i32 } else { -1 };
+        let a = if x > 0 { self.count.0[y * 4 + x - 1] as i32 } else if self.a { self.f.left.count[y] as i32 } else { -1 };
+        let b = if y > 0 { self.count.0[y * 4 + x - 4] as i32 } else if self.b { self.f.above[self.x].count[x] as i32 } else { -1 };
         mean(a, b)
     }
 
     /// The luma blocks: coefficients, on top of a prediction that intra macroblocks make block by block.
     fn luma(&mut self, b: &mut Bits, cbp: u32) -> Option<()> {
-        self.count = [0; 16];
+        self.count.0 = [0; 16];
         for i in 0..16 {
             let (x, y) = (BLOCK_X[i], BLOCK_Y[i]);
             let (p, bit) = (Y0 + y * 4 * S + x * 4, y * 4 + x);
@@ -695,17 +806,17 @@ impl<'a> Maker<'a> {
                     (_, 0) => self.b,
                     _ => true,
                 };
-                let mode = self.mode[bit] as u8;
+                let mode = self.mode.0[bit] as u8;
                 let ok = if self.eights {
                     let after = [self.b, self.c, true, false][i / 4];
-                    intra8(&mut self.f.y, p, mode, top, left, corner, after)
+                    intra8(&mut self.f.y.0, p, mode, top, left, corner, after)
                 } else {
                     let after = match (x, y) {
                         (3, 0) => self.c,
                         (_, 0) => self.b,
                         _ => 0b1010_1000_1010_0000 >> bit & 1 == 0,
                     };
-                    intra4(&mut self.f.y, p, mode, top, left, corner, after)
+                    intra4(&mut self.f.y.0, p, mode, top, left, corner, after)
                 };
                 if !ok {
                     return None;
@@ -722,12 +833,12 @@ impl<'a> Maker<'a> {
                     let at = ZIGZAG8[(k * 4 + (i & 3)) & 63] as usize;
                     c[at] = scaled(v * scale[at] as i32, qp);
                 })?;
-                self.count[bit] = n as u8;
+                self.count.0[bit] = n as u8;
                 if n > 0 {
                     self.filled |= 0x33 << ((y & 2) * 4 + (x & 2));
                 }
                 if i & 3 == 3 && self.filled >> bit & 1 != 0 {
-                    add8(&mut self.f.block8, &mut self.f.y, p - 4 * S - 4);
+                    add8(&mut self.f.block8, &mut self.f.y.0, p - 4 * S - 4);
                 }
                 continue;
             }
@@ -738,11 +849,11 @@ impl<'a> Maker<'a> {
                 c[at] = (v * scale[at] as i32) << (qp / 6);
                 others |= at;
             })?;
-            self.count[bit] = n as u8;
+            self.count.0[bit] = n as u8;
             if n > 0 {
                 self.filled |= 1 << bit;
                 let dc = core::mem::take(&mut self.f.block4[0]);
-                add(others as u8, dc, &mut self.f.block4, &mut self.f.y, p);
+                add(others as u8, dc, &mut self.f.block4, &mut self.f.y.0, p);
             }
         }
         Some(())
@@ -750,13 +861,13 @@ impl<'a> Maker<'a> {
 
     fn predict_chroma(&mut self, mode: u32) -> Option<()> {
         let kind = *[2, 1, 0, 3].get(mode as usize)?;
-        let ok = C0.iter().all(|&p| intra_whole(&mut self.f.c, p, 8, kind, self.b, self.a, self.d));
+        let ok = C0.iter().all(|&p| intra_whole(&mut self.f.c.0, p, 8, kind, self.b, self.a, self.d));
         ok.then_some(())
     }
 
     /// `level`: 0 nothing, 1 only DC, 2 everything.
     fn chroma(&mut self, b: &mut Bits, level: u32) -> Option<()> {
-        self.count_c = [[0; 4]; 2];
+        self.count_c.0 = [[0; 4]; 2];
         if level == 0 {
             return Some(());
         }
@@ -774,11 +885,11 @@ impl<'a> Maker<'a> {
             for k in 0..4 {
                 let (x, y) = (k & 1, k >> 1);
                 if level == 2 {
-                    let a = if x > 0 { self.count_c[i][k - 1] as i32 } else if self.a { self.f.left.count_c[i][y] as i32 } else { -1 };
-                    let t = if y > 0 { self.count_c[i][k - 2] as i32 } else if self.b { self.f.above[self.x].count_c[i][x] as i32 } else { -1 };
-                    self.count_c[i][k] = after_dc(b, mean(a, t), qp[i], &mut self.f.block4)?;
+                    let a = if x > 0 { self.count_c.0[i][k - 1] as i32 } else if self.a { self.f.left.count_c[i][y] as i32 } else { -1 };
+                    let t = if y > 0 { self.count_c.0[i][k - 2] as i32 } else if self.b { self.f.above[self.x].count_c[i][x] as i32 } else { -1 };
+                    self.count_c.0[i][k] = after_dc(b, mean(a, t), qp[i], &mut self.f.block4)?;
                 }
-                add(self.count_c[i][k], dc[i][k], &mut self.f.block4, &mut self.f.c, C0[i] + y * 4 * S + x * 4);
+                add(self.count_c.0[i][k], dc[i][k], &mut self.f.block4, &mut self.f.c.0, C0[i] + y * 4 * S + x * 4);
             }
         }
         Some(())
