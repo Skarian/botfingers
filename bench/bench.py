@@ -65,6 +65,71 @@ def claude(args, stdin, timeout):
     return events, late
 
 
+# Codex: everything off that is not the device: its own shell, web search, connected apps, other agents.
+CODEX_OFF = ["shell_tool", "unified_exec", "apps", "plugins", "image_generation", "multi_agent", "browser_use",
+             "browser_use_external", "in_app_browser", "computer_use", "view_image"]
+# Dollars for a million tokens: input, cached input, output (OpenAI's prices, 2026-12-21; no cached price found for Luna).
+# With a ChatGPT login nothing is billed: the cost is what the API would take.
+PRICES = {"gpt-6.1-terra": (1, 0.05, 5), "gpt-6-luna": (0.1, 0.1, 0.5)}
+
+
+def codex(model, goal, timeout):
+    """One headless Codex session with an OpenAI model, "name" or "name:effort": (calls, shots, end)."""
+    name, _, effort = model.partition(":")
+    conf = {"model_reasoning_effort": effort or "none", "approval_policy": "never", "web_search": "disabled",
+            "developer_instructions": RULES, "mcp_servers.botfingers.command": EXE.replace("\\", "/"),
+            "mcp_servers.botfingers.args": ["mcp"], "mcp_servers.botfingers.default_tools_approval_mode": "approve"}
+    cmd = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json", "-m", name]
+    for k, v in conf.items():
+        cmd += ["-c", f"{k}={json.dumps(v)}"]
+    for f in CODEX_OFF:
+        cmd += ["--disable", f]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cwd:
+        p = subprocess.Popen([*cmd, "-"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        try:
+            out, err = p.communicate(goal, timeout=timeout)
+            how = "success"
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+            out, err = p.communicate()
+            how = "timeout"
+    calls, shots, answer, used = [], [], "", collections.Counter()
+    for line in out.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        item = e.get("item", {})
+        if e["type"] == "turn.failed":
+            raise SystemExit(f"stopped: the AI service failed, not the task: {e.get('error')}\n"
+                             "Wait for the service or your usage limit, then run the tasks that are left (--tasks).")
+        if e["type"] == "turn.completed":
+            used.update(e["usage"])
+        if e["type"] != "item.completed":
+            continue
+        if item["type"] == "agent_message":
+            answer = item["text"]
+        elif item["type"] == "mcp_tool_call":
+            res = item.get("result") or {}
+            parts = res.get("content") or []
+            text = "".join(x.get("text", "") for x in parts if x["type"] == "text") or str(item.get("error") or "")
+            calls.append({"tool": item["tool"], "input": item["arguments"], "reply": text,
+                          "error": bool(res.get("is_error") or res.get("isError") or item.get("error")) or bool(re.match(r"[a-z]+(_[a-z]+)*: .*\nNEXT: ", text))})
+            shots += [(len(calls), base64.b64decode(x["data"])) for x in parts if x["type"] == "image"]
+    if not used and how == "success":
+        raise SystemExit(f"codex gave no answer: {err[-800:]}")
+    i, c, o = PRICES.get(name, (0, 0, 0))
+    cost = ((used["input_tokens"] - used["cached_input_tokens"]) * i + used["cached_input_tokens"] * c + used["output_tokens"] * o) / 1e6
+    return calls, shots, {"answer": answer, "ended": how, "model_seconds": None, "turns": None, "tokens": dict(used),
+                          "cost": round(cost, 5) if name in PRICES else None, "models": [name]}
+
+
+def keep_files(folder, calls, shots):
+    (folder / "calls.json").write_text(json.dumps(calls, indent=1), encoding="utf-8")
+    for i, (n, data) in enumerate(shots):
+        (folder / f"{i:02d}-call{n}.jpg").write_bytes(data)
+
+
 def device(*calls):
     """Calls botfingers tools directly: [(text, is_error)]."""
     msgs = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}}
@@ -79,6 +144,12 @@ def device(*calls):
 
 
 def attempt(task, model, args, folder):
+    if model.startswith("gpt-"):
+        t0 = time.time()
+        calls, shots, end = codex(model, task["goal"], args.timeout or LIMITS[task["level"]][0])
+        wall = time.time() - t0
+        keep_files(folder, calls, shots)
+        return {**end, "seconds": round(wall, 1), "calls": len(calls), "tool_errors": sum(c["error"] for c in calls)}, calls, shots
     mcp = json.dumps({"mcpServers": {"botfingers": {"command": EXE, "args": ["mcp"]}}})
     t0 = time.time()
     events, late = claude(["--model", model, "--mcp-config", mcp, "--tools", "", "--allowedTools", "mcp__botfingers",
@@ -103,9 +174,7 @@ def attempt(task, model, args, folder):
                     elif x.get("type") == "image":
                         shots.append((n + 1, base64.b64decode(x["source"]["data"])))
     end = next((e for e in reversed(events) if e.get("type") == "result"), {})
-    (folder / "calls.json").write_text(json.dumps(calls, indent=1), encoding="utf-8")
-    for i, (n, data) in enumerate(shots):
-        (folder / f"{i:02d}-call{n}.jpg").write_bytes(data)
+    keep_files(folder, calls, shots)
     return {"answer": end.get("result") or "", "ended": "timeout" if late else end.get("subtype", "no result"), "seconds": round(wall, 1),
             "model_seconds": round(end.get("duration_api_ms", 0) / 1000, 1), "turns": end.get("num_turns"),
             "calls": len(calls), "tool_errors": sum(c["error"] for c in calls), "cost": end.get("total_cost_usd"),
@@ -151,11 +220,11 @@ def report(rows):
     by = collections.defaultdict(list)
     for r in rows:
         by[r["label"], r["model"]].append(r)
-    print(f"{'label':12} {'model':10} {'passed':>9} {'median s':>9} {'calls':>6} {'errors':>7} {'$/task':>8} {'$/pass':>8}")
+    print(f"{'label':12} {'model':20} {'passed':>9} {'median s':>9} {'calls':>6} {'errors':>7} {'$/task':>8} {'$/pass':>8}")
     for (label, model), rs in sorted(by.items()):
         ok = sum(r["passed"] is True for r in rs)
         cost = sum(r["cost"] or 0 for r in rs)
-        print(f"{label:12} {model:10} {ok:>4}/{len(rs):<4} {statistics.median(r['seconds'] for r in rs):>9.1f} "
+        print(f"{label:12} {model:20} {ok:>4}/{len(rs):<4} {statistics.median(r['seconds'] for r in rs):>9.1f} "
               f"{statistics.mean(r['calls'] for r in rs):>6.1f} {sum(r['tool_errors'] for r in rs):>7} "
               f"{cost / len(rs):>8.4f} {cost / ok if ok else float('nan'):>8.4f}")
     for r in rows:
@@ -165,7 +234,7 @@ def report(rows):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--models", default="haiku,sonnet,opus")
+    ap.add_argument("--models", default="haiku,sonnet,opus", help="Claude names, or OpenAI ones through Codex, such as gpt-6.1-terra:low")
     ap.add_argument("--tasks", default="", help="ids or their beginnings, or a level; default all")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--label", default="run", help="what is measured, such as baseline or code-mode")
@@ -205,7 +274,7 @@ def main():
                 ready()
                 tag = f"bb{int(time.time()) % 1000000:06d}"
                 task = {**plain, "goal": plain["goal"].replace("{tag}", tag), "check": plain["check"].replace("{tag}", tag)}
-                folder = root / f"{task['id']}-{model}-{rep + 1}"
+                folder = root / f"{task['id']}-{model.replace(':', '-')}-{rep + 1}"
                 folder.mkdir()
                 run, calls, shots = attempt(task, model, args, folder)
                 passed, why, judged = judge(task, run, calls, shots, args.judge)
