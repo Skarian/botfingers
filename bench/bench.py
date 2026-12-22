@@ -19,7 +19,7 @@ and only that: {tag} in a task becomes a name of its own for each attempt, bb an
 attempt leaves behind is easy to find and never in the way of the next. Never edit what the owner made.
 A person who has never seen the task must be able to do it from its text alone.
 """
-import argparse, base64, collections, datetime, io, json, os, pathlib, random, re, statistics, subprocess, sys, tempfile, time
+import argparse, base64, collections, datetime, io, itertools, json, os, pathlib, random, re, statistics, subprocess, sys, tempfile, time
 
 from PIL import Image, ImageDraw
 
@@ -195,7 +195,10 @@ def main():
 
     for rep in range(args.reps):
         # Apps reopen where the last attempt left them, which can help the next: another order each time, the same in every run.
-        for task in random.Random(rep).sample(tasks, len(tasks)):
+        # One easy, one medium, one hard, and so on, to see early how each level goes.
+        mixed = random.Random(rep).sample(tasks, len(tasks))
+        levels = [[t for t in mixed if t["level"] == l] for l in LIMITS]
+        for task in [t for row in itertools.zip_longest(*levels) for t in row if t]:
             plain = task
             for model in args.models.split(","):
                 # Every attempt starts on the Home Screen, with a device that works: a fault here is not the model's.
