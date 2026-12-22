@@ -1,6 +1,7 @@
 #include "app.h"
 #include "rtsp.h"
 #include "video.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -64,7 +65,7 @@ static int dial(void) {
 }
 
 static void control(void *arg) {
-    static char in[4096], msg[4096], out[2048];
+    EXT_RAM_BSS_ATTR static char in[4096], msg[4096], out[2048];
     int s = dial(), len = 0;
     rtsp_t r = {0};
     int64_t asked = 0;
@@ -110,9 +111,9 @@ static void control(void *arg) {
 void sink_start(uint32_t ip) {
     phone = ip;
     static bool started;
-    if (!started) xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 0);
+    if (!started) configASSERT(xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 0) == pdPASS);
     started = true;
     if (running) return;
     running = true;
-    xTaskCreate(control, "control", 6144, NULL, 10, NULL);
+    configASSERT(xTaskCreate(control, "control", 6144, NULL, 10, NULL) == pdPASS);
 }

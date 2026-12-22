@@ -144,5 +144,5 @@ void screen_start(void) {
     dec_new(a, b, PICTURE);
     waiting = xQueueCreate(128, sizeof(unit_t));
     picture = xSemaphoreCreateMutex();
-    xTaskCreatePinnedToCore(decode, "decode", 8192, NULL, 5, NULL, 1);
+    configASSERT(xTaskCreatePinnedToCore(decode, "decode", 8192, NULL, 5, NULL, 1) == pdPASS);
 }

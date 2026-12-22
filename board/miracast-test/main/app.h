@@ -5,7 +5,8 @@
 
 #define NAME "ESP32 TEST"
 #define SSID "DIRECT-ESP32-TEST"
-#define CHANNEL 6
+// Windows gives up its first try 13 of 22 times on channel 6 and 4 of 10 on channel 1, but 0 of 30 on 11.
+#define CHANNEL 11
 
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
 void p2p_start(const uint8_t mac[6], void (*pressed)(void));
