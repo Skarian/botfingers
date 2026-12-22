@@ -123,6 +123,19 @@ static esp_err_t picture(httpd_req_t *r) {
     return httpd_resp_send(r, (const char *)d, n);
 }
 
+// A page that scrolls by itself like a finger would: flings, pauses, both directions. For tests with a phone.
+static esp_err_t scroll(httpd_req_t *r) {
+    static const char page[] =
+        "<!doctype html><meta name=viewport content='width=device-width'><title>Scroll</title><style>body{margin:0;font:17px sans-serif}"
+        "div{display:flex;gap:12px;padding:14px;border-bottom:1px solid #ccc}i{width:44px;height:44px;border-radius:50%}</style><body><script>"
+        "for(let n=1;n<400;n++)document.body.insertAdjacentHTML('beforeend',`<div><i style='background:hsl(${n*47%360} 70% 55%)'></i><span>"
+        "<b>Item ${n}</b><br>Some text to read, number ${n*7919%10007}</span></div>`);"
+        "let v=0,next=0,down=1,last=0,y=0;function step(t){let d=Math.min(t-last,50);last=t;if(t>next){v=down*(1+Math.random()*3);"
+        "next=t+700+Math.random()*1500;let end=document.body.scrollHeight-innerHeight;if(y>end-3000)down=-1;if(y<3000)down=1}"
+        "y=Math.max(0,y+v*d);v*=Math.pow(.997,d);scrollTo(0,y);requestAnimationFrame(step)}requestAnimationFrame(step)</script>";
+    return httpd_resp_send(r, page, sizeof page - 1);
+}
+
 void home_serve(void) {
     httpd_handle_t s;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
@@ -132,5 +145,7 @@ void home_serve(void) {
     c.lru_purge_enable = true;
     httpd_uri_t u = {.uri = "/picture.jpg", .method = HTTP_GET, .handler = picture};
     ESP_ERROR_CHECK(httpd_start(&s, &c));
+    httpd_uri_t v = {.uri = "/scroll", .method = HTTP_GET, .handler = scroll};
     ESP_ERROR_CHECK(httpd_register_uri_handler(s, &u));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s, &v));
 }

@@ -61,13 +61,14 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
 
 uint8_t channel;
 
-// "j": send the picture. "w" + name + byte 31 + password + newline: the home Wi-Fi.
+// "j": send the picture. "r": take a recording. "w" + name + byte 31 + password + newline: the home Wi-Fi.
 static void keys(void *arg) {
     usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
     for (char k;;) {
         if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) != 1) continue;
         if (k == 'j') screen_send();
+        if (k == 'r') sink_listen();
         if (k != 'w') continue;
         char line[100] = "";
         for (int n = 0; n < sizeof line - 1 && usb_serial_jtag_read_bytes(&k, 1, pdMS_TO_TICKS(1000)) == 1 && k != '\n'; n++) line[n] = k;

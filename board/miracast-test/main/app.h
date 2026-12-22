@@ -23,6 +23,7 @@ void p2p_joined(void); // stop listening for other phones: the video needs the r
 
 // The receiving end of the video: ip is the phone's.
 void sink_start(uint32_t ip);
+void sink_listen(void); // also without a phone
 
 // The picture.
 void screen_start(void);

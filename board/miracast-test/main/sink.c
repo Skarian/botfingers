@@ -128,11 +128,16 @@ static void control(void *arg) {
     vTaskDelete(NULL);
 }
 
-void sink_start(uint32_t ip) {
-    phone = ip;
+// Takes video from anyone, also over the home Wi-Fi: tests play a recording to the board.
+void sink_listen(void) {
     static bool started;
     if (!started) configASSERT(xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 0) == pdPASS);
     started = true;
+}
+
+void sink_start(uint32_t ip) {
+    phone = ip;
+    sink_listen();
     if (running) return;
     running = true;
     configASSERT(xTaskCreate(control, "control", 6144, NULL, 10, NULL) == pdPASS);
