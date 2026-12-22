@@ -51,7 +51,8 @@ my ipad". From then on "connect to my ipad" is enough, or just ask it to do some
 
 A device needs two things: the board's Bluetooth connected to it, and its screen mirroring to the PC. The agent sees both
 for each of your devices, notices when the wrong one is mirroring, and tells you what to do. The board touches one device
-at a time.
+at a time, and changes over in some seconds when you ask for another one. To add another one, tell your agent: it lets the
+board pair with it.
 
 With `botfingers serve` it runs as a service over HTTP instead, and mirroring lasts when an agent ends.
 `botfingers help` lists the other commands.

@@ -201,7 +201,7 @@ func (s *Server) run(ctx context.Context, req Request) (out any, c *Conn, err er
 	case "devices":
 		return s.devices(ctx), nil, nil
 	case "remove":
-		out, err = s.removeDevice(req.Text)
+		out, err = s.removeDevice(ctx, req.Text)
 		return out, nil, err
 	case "pair":
 		out, err = s.pair(ctx, req.Device)
@@ -222,6 +222,9 @@ func (s *Server) run(ctx context.Context, req Request) (out any, c *Conn, err er
 	}
 	switch req.Cmd {
 	case "info", "send", "boardlog":
+	case "pairdevice":
+		out, err = c.pairDevice(ctx)
+		return out, c, err
 	case "start", "add":
 		c.setDevice(dev)
 		s.mu.Lock()

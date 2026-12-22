@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Skarian/botfingers/internal/config"
 	"github.com/Skarian/botfingers/internal/mirror"
@@ -78,6 +79,47 @@ func (s *Server) which(req Request) (*config.Device, string, error) {
 		return &all[0], all[0].Board, nil
 	}
 	return nil, "", &Problem{Code: "several_devices", What: "There is more than one device.", Next: "Call connect with device, one of: " + names(all) + "."}
+}
+
+const android = "Android" // the Model of an Android device
+
+// swap changes the board to the device we want, and waits for it to come: it connects by itself when it sees the board.
+func (c *Conn) swap(ctx context.Context) error {
+	st, d := c.firstStatus(), c.onDevice()
+	at := func(k string) int { n, _ := st[k].(float64); return int(n) }
+	if d == nil || st["device"] == nil || at("device") == d.Slot && at("pairing") == 0 {
+		return nil
+	}
+	if _, err := c.Send(ctx, fmt.Sprintf("device %d", d.Slot)); err != nil {
+		if strings.Contains(err.Error(), "paired there") {
+			return &Problem{Code: "pair_again", What: fmt.Sprintf("The board no longer knows %q.", d.Name),
+				Next: fmt.Sprintf("Tell the user: on %q open the Bluetooth settings and forget %q if it is listed. Then call pair_device, and add_device with the same name.", d.Name, c.Name)}
+		}
+		return err
+	}
+	for end := time.Now().Add(swapMost); time.Now().Before(end); {
+		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
+			return err
+		}
+		if st, _ = c.Status(); at("device") == d.Slot && st["hid"] == "ok" {
+			return nil
+		}
+	}
+	return nil // bluetoothUp says what is missing
+}
+
+// swapMost is how long a device in range takes at most to come.
+var swapMost = 15 * time.Second
+
+// pairDevice lets a new device pair with the board.
+func (c *Conn) pairDevice(ctx context.Context) (any, error) {
+	if _, err := c.Send(ctx, "pair"); err != nil {
+		return nil, err
+	}
+	c.setDevice(nil)
+	return map[string]string{"message": fmt.Sprintf("The board is ready to pair with a new device for 3 minutes.\nNEXT: Tell the user: on the new device open the Bluetooth settings, tap %q under the other or available devices, and Pair. "+
+		"An iPad or iPhone also needs Settings > Accessibility > Zoom turned on, and to mirror to this computer: Control Center > Screen Mirroring > %q. "+
+		"When they say it is done, call add_device with the name they want for it. Without a new device the board goes back to the one before by itself.", c.Name, mirror.Name)}, nil
 }
 
 func (c *Conn) setDevice(d *config.Device) {
@@ -157,7 +199,9 @@ func both(bluetooth, screen error) error {
 // describe is what the two sides say now of the device behind the board.
 func (c *Conn) describe(name string) config.Device {
 	cl := c.client()
-	return config.Device{Name: name, Model: cl.Model, ScreenName: cl.Name, ScreenID: cl.ID, Bluetooth: c.peer(), Board: c.ID}
+	st, _ := c.Status()
+	slot, _ := st["device"].(float64)
+	return config.Device{Name: name, Model: cl.Model, ScreenName: cl.Name, ScreenID: cl.ID, Bluetooth: c.peer(), Board: c.ID, Slot: int(slot)}
 }
 
 // remember keeps what has changed since on the device that c is connected to.
@@ -188,16 +232,26 @@ func (s *Server) remember(c *Conn) error {
 }
 
 // addDevice gives the device that is connected now a name. One that has a name gets the new one.
-func (s *Server) addDevice(ctx context.Context, c *Conn, name string) (string, error) {
-	name = strings.Join(strings.Fields(name), " ")
+func (s *Server) addDevice(ctx context.Context, c *Conn, req Request) (string, error) {
+	name, isAndroid := strings.Join(strings.Fields(req.Text), " "), req.Args["android"] == true
 	if simple(name) == "" {
 		return "", &Problem{Code: "bad_request", What: "A device needs a name.", Next: `Ask the user what to call it, such as "my ipad".`}
 	}
-	message, err := c.start(ctx, Request{})
+	var message string
+	var err error
+	if isAndroid {
+		c.firstStatus()
+		message, err = "Its Bluetooth is connected; its screen can't be seen yet.", c.bluetoothUp()
+	} else {
+		message, err = c.start(ctx, Request{})
+	}
 	if err != nil {
 		return "", err
 	}
 	now := c.describe(name)
+	if isAndroid {
+		now.Model, now.ScreenName, now.ScreenID = android, "", ""
+	}
 	same := func(d config.Device) bool {
 		return now.Bluetooth != "" && now.Bluetooth == d.Bluetooth || sameClient(d, mirror.Client{Name: now.ScreenName, Model: now.Model, ID: now.ScreenID})
 	}
@@ -212,11 +266,14 @@ func (s *Server) addDevice(ctx context.Context, c *Conn, name string) (string, e
 	return fmt.Sprintf("%q added (%s). %s", name, now.Model, message), err
 }
 
-func (s *Server) removeDevice(name string) (any, error) {
+func (s *Server) removeDevice(ctx context.Context, name string) (any, error) {
 	all := s.Config.List()
 	d := find(all, name)
 	if d == nil {
 		return nil, &Problem{Code: "unknown_device", What: fmt.Sprintf("There is no device named %q.", name), Next: "The devices are: " + names(all) + "."}
+	}
+	if c, err := s.conn(ctx, d.Board); err == nil {
+		c.Send(ctx, fmt.Sprintf("forget %d", d.Slot)) // it may have been forgotten there already
 	}
 	err := s.Config.Update(func(all []config.Device) []config.Device {
 		return slices.DeleteFunc(all, func(o config.Device) bool { return o.Name == d.Name })
@@ -263,7 +320,7 @@ func (s *Server) devices(ctx context.Context) map[string]any {
 		out["mirroring_but_not_added"] = map[string]string{"name": cl.Name, "model": cl.Model}
 	}
 	if len(all) == 0 || out["mirroring_but_not_added"] != nil {
-		out["next"] = "To add a device: it must mirror to this computer and be connected to the board's Bluetooth. Ask the user what to call it, then call add_device."
+		out["next"] = "To add a device: it must mirror to this computer and be connected to the board's Bluetooth. If its Bluetooth is not, call pair_device first. Then ask the user what to call it, and call add_device."
 	}
 	return out
 }

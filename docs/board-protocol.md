@@ -11,11 +11,14 @@ The board shows itself as one of two devices at a time, both named `botfingers X
 
 | | for an iPad | for a computer |
 |---|---|---|
-| address | the board's own | a random static one, made from it, the same on every start |
+| address | the board's own for device 0; random static ones, made from it, for the others | another random static one |
 | services shown | `0000` (a marker, there is no such service), HID, battery | `0010` |
 
 With an iPad connected it shows the computer's side, with a computer the iPad's, with neither they take turns. If a
 computer sees only `0000`, another computer holds the board. On the computer's side the board hides its HID service.
+
+Up to 8 devices (iPads, phones) can pair, each with an address of its own. The board shows only the address of the one it
+is told to (`device N`), so the others can't connect. It keeps the choice when it loses power.
 
 Every UUID here is `6e400001-a9e8-4b1b-9c39-6d6f8a3c` and the four digits. Service `0010` has:
 
@@ -82,7 +85,7 @@ The text inside begins with one letter:
 
 - `c`, from the PC: `<id> <command>`
 - `r`, from the board: `<id> ok`, `<id> ok <value>` or `<id> err <why>`
-- `s`, from the board, once a second: its status, `{"fw":"0.3.1","up":<ms>,"rst":"<why it last restarted>","hid":"ok|off","peer":"<address>","mtu":<bytes>,"heap":<bytes free>}`.
+- `s`, from the board, once a second: its status, `{"fw":"0.4.0","up":<ms>,"rst":"<why it last restarted>","hid":"ok|off","peer":"<address>","device":<n>,"pairing":<seconds left>,"mtu":<bytes>,"heap":<bytes free>}`.
   `hid` is `ok` while an iPad is connected and takes touches, and `peer` is then its Bluetooth address (12 hex digits, the one it paired
   with).
 
@@ -101,7 +104,10 @@ X and Y go from 0 to 32767 over the screen held upright, whichever way round the
 | `click` | a short tap there |
 | `type TEXT` | ASCII, on a US keyboard |
 | `key COMBO` | such as `enter`, `cmd+a`; `eject` shows or hides the on-screen keyboard |
-| `homescreen` | goes Home |
+| `media N` | a consumer key (HID usage page 0C): 64 is Home on an iPad |
+| `device N` | change to the device that paired as N |
+| `pair` | `ok <n>`: a new device can pair for 3 minutes, and will be device n. The one before is let go meanwhile, and comes back if nobody pairs |
+| `forget N` | that device must pair again |
 | `ping` | |
 | `logs OFFSET [MAX]` | `ok <next> <end> <text>`: the board's log; read on until next is end |
 | `crash` | why it last restarted, and its last crash |

@@ -26,8 +26,7 @@ const int TAP_MS = 45;             // a finger that does not move is down for at
 const int CLICK_MS = 60;
 const int GLIDE_STEP = 245, GLIDE_STEP_MIN = 64;  // of 32767 per report, a finger that `abs` moves while it is down
 const int GLIDE_MS = 8;
-const uint16_t MENU = 0x0040;      // consumer key: iPadOS takes it as Home (AC Home it ignores over Bluetooth)
-const uint16_t EJECT = 0x00b8;     // shows or hides the on-screen keyboard
+const uint16_t EJECT = 0x00b8;     // consumer key: shows or hides the on-screen keyboard
 
 static uint32_t holdUntil;  // press_for lifts the finger by itself then, so that a lost `release` can't leave it down
 static uint32_t holdIpad;   // the iPad that got the press (hid_session)
@@ -174,9 +173,9 @@ static const char *resetReason() {
 }
 
 static String status() {
-  char s[200];
-  snprintf(s, sizeof s, "{\"fw\":\"%s\",\"up\":%lu,\"rst\":\"%s\",\"hid\":\"%s\",\"peer\":\"%s\",\"mtu\":%u,\"heap\":%u}", FW_VERSION, millis(),
-           resetReason(), hid_ready() ? "ok" : "off", hid_peer().c_str(), session_mtu(), (unsigned)ESP.getFreeHeap());
+  char s[240];
+  snprintf(s, sizeof s, "{\"fw\":\"%s\",\"up\":%lu,\"rst\":\"%s\",\"hid\":\"%s\",\"peer\":\"%s\",\"device\":%d,\"pairing\":%d,\"mtu\":%u,\"heap\":%u}", FW_VERSION, millis(),
+           resetReason(), hid_ready() ? "ok" : "off", hid_peer().c_str(), link_device(), link_pairing_left(), session_mtu(), (unsigned)ESP.getFreeHeap());
   return s;
 }
 
@@ -187,6 +186,13 @@ static String run(const String &line, uint32_t ipad) {
   if (cmd == "ping") return "ok";
   if (cmd == "logs") return log_page(arg);
   if (cmd == "crash") return String("ok rst ") + resetReason() + ", last dump: " + lastCrash;
+
+  if (cmd == "device") return link_select(arg.toInt()) ? "ok" : "err no device has paired there";
+  if (cmd == "forget") return link_forget(arg.toInt()) ? "ok" : "err no device has paired there";
+  if (cmd == "pair") {
+    int d = link_pair();
+    return d < 0 ? String("err 8 devices have paired already: forget one first") : String("ok ") + d;
+  }
 
   if (!hid_ready()) return "err no iPad is connected";
   if (!hid_begin_command(ipad)) return "err the iPad reconnected, so this was not done";
@@ -199,7 +205,7 @@ static String run(const String &line, uint32_t ipad) {
   else if (cmd == "touch") reply = gesture(arg);
   else if (cmd == "type") reply = type(arg);
   else if (cmd == "key") reply = key(arg);
-  else if (cmd == "homescreen") { pressMedia(MENU); reply = "ok"; }
+  else if (cmd == "media") { pressMedia(arg.toInt()); reply = "ok"; }
   else return "err unknown command";
   if (hid_ok()) return reply;
   holdUntil = 0;  // hid_poll lifts everything

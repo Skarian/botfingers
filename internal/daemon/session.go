@@ -19,7 +19,15 @@ import (
 // right way round; if it opens only with the axes turned, the iPad is the other way round; if neither, no touch
 // arrives.
 func (c *Conn) start(ctx context.Context, req Request) (string, error) {
-	c.firstStatus()
+	if err := c.swap(ctx); err != nil {
+		return "", err
+	}
+	if d := c.onDevice(); d != nil && d.Model == android {
+		if err := c.bluetoothUp(); err != nil {
+			return "", err
+		}
+		return "", noAndroidScreen(d.Name)
+	}
 	if err := both(c.bluetoothUp(), c.screenUp(ctx)); err != nil {
 		return "", err
 	}
@@ -115,7 +123,7 @@ func (s *Server) action(ctx context.Context, c *Conn, req Request) (out map[stri
 			err = s.remember(c)
 		}
 	case "add":
-		out["message"], err = s.addDevice(ctx, c, req.Text)
+		out["message"], err = s.addDevice(ctx, c, req)
 	case "scrollcapture":
 		err = c.scrollCapture(ctx, req, out)
 	default:

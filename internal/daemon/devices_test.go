@@ -73,7 +73,7 @@ func TestDevices(t *testing.T) {
 	cn.mirror = m
 	b.Handle = func(cmd string) string { // a swipe opens Search, Home closes it
 		switch {
-		case strings.HasPrefix(cmd, "homescreen"):
+		case strings.HasPrefix(cmd, "media 64"):
 			show()
 		case strings.HasPrefix(cmd, "touch"), strings.HasPrefix(cmd, "abs"):
 			show(image.Rect(0, 0, 1554, 900))
@@ -130,5 +130,44 @@ func TestDevices(t *testing.T) {
 	_, data := call(t, c, Request{Cmd: "devices"})
 	if list, _ := data["devices"].([]any); len(list) != 1 || list[0].(map[string]any)["bluetooth"] != "connected" || list[0].(map[string]any)["screen"] != "not mirroring" {
 		t.Errorf("%v", data)
+	}
+}
+
+// The board changes to the device that is asked for, and pairs with a new one when told to.
+func TestSwap(t *testing.T) {
+	b := fakeBoard()
+	c, s := start(t, fakeTransport{b})
+	defer func(d time.Duration) { swapMost = d }(swapMost)
+	swapMost = 300 * time.Millisecond
+	call(t, c, Request{Cmd: "pair"})
+	s.Config.Update(func([]config.Device) []config.Device {
+		return []config.Device{{Name: "my ipad", Model: "iPad13,1", Bluetooth: "aa01", Board: "246f28aa6ad5"}}
+	})
+	b.Status(`{"hid":"ok","peer":"aa01","device":0,"pairing":0}`)
+	if r, data := call(t, c, Request{Cmd: "pairdevice"}); r.Status != "ok" || !strings.Contains(data["message"].(string), `"botfingers 6AD5"`) {
+		t.Fatalf("%+v", r)
+	}
+	b.Status(`{"hid":"ok","peer":"bb02","device":1,"pairing":0}`)
+	time.Sleep(50 * time.Millisecond)
+	if r, _ := call(t, c, Request{Cmd: "add", Text: "my android phone", Args: map[string]any{"android": true}}); r.Status != "ok" && !strings.Contains(r.Error, "ipad_not_mirroring") {
+		t.Fatalf("%+v", r)
+	}
+	if d := find(s.Config.List(), "android phone"); d == nil || d.Slot != 1 || d.Bluetooth != "bb02" || d.Model != android {
+		t.Fatalf("%+v", s.Config.List())
+	}
+	if r, _ := call(t, c, Request{Cmd: "start", Device: "my android phone"}); !strings.HasPrefix(r.Error, "no_android_screen: ") {
+		t.Fatalf("%+v", r)
+	}
+	b.Handle = func(cmd string) string {
+		if cmd == "device 0" {
+			go b.Status(`{"hid":"off","peer":"","device":0,"pairing":0}`)
+		}
+		return "ok"
+	}
+	if r, _ := call(t, c, Request{Cmd: "start", Device: "ipad"}); !strings.HasPrefix(r.Error, "ipad_bluetooth_off") {
+		t.Fatalf("%+v", r)
+	}
+	if got := strings.Join(b.Commands, ","); got != "ping,pair,device 0" {
+		t.Errorf("board got %s", got)
 	}
 }

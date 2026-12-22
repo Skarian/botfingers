@@ -40,6 +40,7 @@ type Device struct {
 	ScreenID   string `json:"screen_id,omitempty"`
 	Bluetooth  string `json:"bluetooth,omitempty"` // the address it paired with the board with
 	Board      string `json:"board"`               // the board's id
+	Slot       int    `json:"slot"`                // which of the board's devices it is
 }
 
 // Config is config.json. It holds the pairing keys.

@@ -50,7 +50,9 @@ func (s *Server) call(name string, args map[string]any) map[string]any {
 	case "list_devices":
 		req.Cmd = "devices"
 	case "add_device":
-		req.Cmd, req.Text = "add", str("name")
+		req.Cmd, req.Text, req.Args = "add", str("name"), map[string]any{"android": args["android"] == true}
+	case "pair_device":
+		req.Cmd = "pairdevice"
 	case "remove_device":
 		req.Cmd, req.Text = "remove", str("name")
 	case "set_orientation":
@@ -118,7 +120,7 @@ func (s *Server) call(name string, args map[string]any) map[string]any {
 	if r.Status != "ok" {
 		return textResult(r.Error, true)
 	}
-	if name == "list_devices" || name == "remove_device" {
+	if name == "list_devices" || name == "remove_device" || name == "pair_device" {
 		return textResult(string(r.Raw), false)
 	}
 	return s.result(name, r.Raw, args["files"] == true)

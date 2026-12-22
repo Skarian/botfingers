@@ -32,8 +32,13 @@ func noHID(c *Conn) *Problem {
 	return &Problem{Code: "ipad_bluetooth_off",
 		What: fmt.Sprintf("This computer reaches the board, but the iPad is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", c.Name),
 		Next: fmt.Sprintf("Tell the user: on the iPad open Settings > Bluetooth, turn Bluetooth on and tap %q under My Devices. "+
-			"If it is not there or won't connect: tap (i) next to it > Forget This Device, unplug the board and plug it in again, then within 3 minutes tap %q under Other Devices and tap Pair. "+
+			"If it is not there or won't connect: tap (i) next to it > Forget This Device, then tap %q under Other Devices and tap Pair. "+
 			"When they say it is connected, call connect.", c.Name, c.Name)}
+}
+
+func noAndroidScreen(name string) *Problem {
+	return &Problem{Code: "no_android_screen", What: fmt.Sprintf("The board's Bluetooth is connected to %q, but botfingers can't see an Android screen yet.", name),
+		Next: "Tell the user that this is not built yet. Nothing can be done on that device until then."}
 }
 
 func noScreen(m *mirror.Receiver) *Problem {

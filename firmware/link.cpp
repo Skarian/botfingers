@@ -18,10 +18,9 @@ static_assert(MYNEWT_VAL(MSYS_1_BLOCK_COUNT) == 64 && MYNEWT_VAL(BLE_ATT_PREFERR
               MYNEWT_VAL(BLE_STORE_MAX_BONDS) == 8, "build with -include nimble_cfg.h, as `botfingers setup firmware` does");
 
 #define UUID(s) "6e400001-a9e8-4b1b-9c39-6d6f8a3c" s
-const uint32_t PAIRING_MS = 3 * 60 * 1000;  // after power-on. Later nobody new gets in, so nobody nearby can take over
+const uint32_t PAIRING_MS = 3 * 60 * 1000;  // after power-on, or when asked for a new device. Else nobody new gets in, so nobody nearby can take over
 const uint32_t GRACE_MS = 15000;            // a link without a job (slots.h) is dropped then
 const uint32_t TURN_MS = 1000, COMPUTERS_TURN_MS = 250;
-const int MAX_IPADS = 8;
 // The number of this firmware's table of services. iPadOS keeps the table that it read when it paired: count up when the
 // services or the report map change, and it is told once to read them again.
 const uint8_t TABLE = 1;
@@ -33,13 +32,51 @@ static QueueHandle_t commands;
 struct Slot {
   volatile int conn;          // -1: free
   volatile uint32_t since;
+  volatile int device;        // which of our addresses it came to: a device's (0-7), or COMPUTER
+  volatile bool dropped;      // we asked for its end
   volatile bool listens;      // a computer: to `out`; an iPad: to the reports
   std::atomic<bool> trusted;  // an iPad: pairing or encryption is complete
 };
 static Slot slots[LINK_SLOTS];
 
-static NimBLEAddress known[MAX_IPADS];  // paired before, or in this pairing window
-static int knownCount;
+// Each device (iPad, phone) pairs with an address of its own, and only the address of the one that is wanted is shown. So
+// the others can't come in, and the board changes between them without pairing again.
+const int DEVICES = 8, COMPUTER = -1, NOBODY = -2;
+static NimBLEAddress owners[DEVICES];      // who paired with each address; null: nobody
+static std::atomic<int> selected{0};       // the device that is wanted
+static std::atomic<int> pairing{NOBODY};   // the free address shown meanwhile, for a new device
+static std::atomic<uint32_t> pairingFrom{0};
+static std::atomic<int> shown{NOBODY};     // the address that was advertised last
+
+static int wantedDevice() { return pairing >= 0 ? pairing.load() : selected.load(); }
+
+// pairable: a new device may pair with that address now. The first one of all may without being asked for.
+static bool pairable(int d) { return owners[d].isNull() && (d == pairing || (d == 0 && link_pairing_open())); }
+
+static void saveDevices() {
+  uint8_t b[DEVICES][7] = {};
+  for (int i = 0; i < DEVICES; i++) {
+    b[i][0] = owners[i].getType();
+    memcpy(b[i] + 1, owners[i].getVal(), 6);
+  }
+  Preferences p;
+  p.begin("hid", false);
+  p.putBytes("owners", b, sizeof b);
+  p.putUChar("selected", selected);
+  p.end();
+}
+
+static void loadDevices() {
+  uint8_t b[DEVICES][7] = {};
+  Preferences p;
+  p.begin("hid", true);
+  bool kept = p.getBytes("owners", b, sizeof b) == sizeof b;
+  selected = p.getUChar("selected", 0) % DEVICES;
+  p.end();
+  for (int i = 0; kept && i < DEVICES; i++) owners[i] = NimBLEAddress(b[i] + 1, b[i][0]);
+  if (!kept && NimBLEDevice::getNumBonds()) owners[0] = NimBLEDevice::getBondedAddress(0);  // from before there were several
+}
+
 static bool tableChanged;
 
 static int slotOf(int conn) {
@@ -55,7 +92,11 @@ static int slotFor(int conn) {
   if (i < 0 && (i = slotOf(-1)) >= 0) {
     slots[i].listens = false;
     slots[i].trusted = false;
+    slots[i].dropped = false;
     slots[i].since = millis();
+    ble_gap_conn_desc d;
+    bool own = ble_gap_conn_find(conn, &d) == 0 && d.our_ota_addr.type == BLE_ADDR_PUBLIC;
+    slots[i].device = own ? 0 : shown.load();
     slots[i].conn = conn;
   }
   return i;
@@ -66,17 +107,11 @@ static bool encrypted(int conn) {
   return conn >= 0 && ble_gap_conn_find(conn, &d) == 0 && d.sec_state.encrypted;
 }
 
-// A computer comes in on the board's second address, a random one.
-static bool isComputer(int conn) {
-  ble_gap_conn_desc d;
-  return conn >= 0 && ble_gap_conn_find(conn, &d) == 0 && d.our_ota_addr.type == BLE_ADDR_RANDOM;
-}
-
 bool link_trusts(int conn) {
   ble_gap_conn_desc d;
   int i = conn < 0 ? -1 : slotOf(conn);
-  return i >= 0 && slots[i].trusted && ble_gap_conn_find(conn, &d) == 0 && d.our_ota_addr.type == BLE_ADDR_PUBLIC &&
-         d.sec_state.bonded && d.sec_state.encrypted;
+  return i >= 0 && slots[i].trusted && slots[i].device == wantedDevice() && ble_gap_conn_find(conn, &d) == 0 && d.sec_state.bonded &&
+         d.sec_state.encrypted;
 }
 
 void link_ipad_listens(uint16_t conn, bool on) {
@@ -122,16 +157,24 @@ class OnServer : public NimBLEServerCallbacks {
     if (!ci.isEncrypted()) return;
     int conn = ci.getConnHandle();
     NimBLEAddress a = ci.getIdAddress();
-    bool isKnown = false;
-    for (int i = 0; i < knownCount; i++) isKnown |= known[i] == a;
-    if (!isKnown) {
-      if (!link_pairing_open() || knownCount >= MAX_IPADS) {
-        log_line("link: conn %d wanted to pair outside the pairing window", conn);
-        NimBLEDevice::deleteBond(a);
+    int s = slotFor(conn), dev = s < 0 ? NOBODY : slots[s].device;
+    if (dev < 0) return;
+    if (owners[dev] != a) {
+      int old = -1;
+      for (int i = 0; i < DEVICES; i++)
+        if (owners[i] == a) old = i;
+      if (!pairable(dev)) {
+        log_line("link: conn %d wanted to pair, but nobody asked for a new device", conn);
+        if (old < 0) NimBLEDevice::deleteBond(a);
         server->disconnect(conn);
         return;
       }
-      known[knownCount++] = a;
+      if (old >= 0) owners[old] = NimBLEAddress{};  // it paired again
+      owners[dev] = a;
+      selected = dev;
+      pairing = NOBODY;
+      saveDevices();
+      log_line("link: device %d paired", dev);
     }
     if (tableChanged) {
       log_line("link: conn %d is told that the services changed", conn);
@@ -140,10 +183,8 @@ class OnServer : public NimBLEServerCallbacks {
       saveTable();
     }
     // It may have subscribed before its encryption was back.
-    int i = slotFor(conn);
-    if (i < 0) return;
-    slots[i].trusted = true;
-    if (slots[i].listens) hid_subscribed(conn);
+    slots[s].trusted = true;
+    if (slots[s].listens) hid_subscribed(conn);
   }
 };
 
@@ -183,42 +224,76 @@ static void hideHidFrom(uint16_t conn) {
 }
 
 static int onGap(ble_gap_event *e, void *) {  // the connect event comes ahead of the link's first request
-  if (e->type == BLE_GAP_EVENT_CONNECT && e->connect.status == 0 && isComputer(e->connect.conn_handle))
-    hideHidFrom(e->connect.conn_handle);
+  if (e->type == BLE_GAP_EVENT_CONNECT && e->connect.status == 0) {
+    int i = slotFor(e->connect.conn_handle);
+    if (i < 0 || slots[i].device == COMPUTER) hideHidFrom(e->connect.conn_handle);
+  }
   return 0;
 }
 
 static Peer peer(int i) {
   int conn = slots[i].conn;
   if (conn < 0) return {};
-  bool fresh = millis() - slots[i].since <= GRACE_MS || (!encrypted(conn) && link_pairing_open());  // iPadOS asks its user
-  return {true, isComputer(conn), session_known(i) || hid_is_target(conn), fresh};
+  int d = slots[i].device;
+  bool asks = d >= 0 && !encrypted(conn) && pairable(d);  // the device asks its user
+  return {true, d == COMPUTER, session_known(i) || hid_is_target(conn), asks || millis() - slots[i].since <= GRACE_MS};
 }
 
 static NimBLEAdvertisementData ipadAdv, computerAdv;
 static SemaphoreHandle_t faceLock;
-static Face face = FACE_NONE;
+static uint8_t ourMac[6];
+
+// The device 0 comes to the board's own address, the others and the computers to random static ones that are made from it,
+// the same on every start: a new one each time left computers with a list of them.
+static bool useAddress(int who) {
+  if (who == 0) return NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_PUBLIC);
+  uint8_t a[6];
+  for (int i = 0; i < 6; i++) a[i] = ourMac[5 - i] ^ 0xA5;  // NimBLE's are little-endian
+  if (who > 0) a[0] ^= who;
+  a[5] |= 0xC0;  // random static: the top two bits set
+  return NimBLEDevice::setOwnAddr(a) && NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM);
+}
+
+static int countLinks() {
+  int n = 0;
+  ble_hs_lock();
+  while (ble_hs_conn_find_by_idx(n)) n++;
+  ble_hs_unlock();
+  return n;
+}
 
 // showFace brings advertising to the face wanted now; a connection ends it, so this also starts it again. One face at a
 // time: two need extended advertising, and with it NimBLE hands out connection numbers that its host has no room for.
 static void showFace() {
   xSemaphoreTake(faceLock, portMAX_DELAY);
   Peer p[LINK_SLOTS];
-  for (int i = 0; i < LINK_SLOTS; i++) p[i] = peer(i);
+  int known = 0, all = countLinks();
+  bool midway = false;
+  for (int i = 0; i < LINK_SLOTS; i++) {
+    p[i] = peer(i);
+    known += p[i].up;
+    midway |= p[i].up && slots[i].device > 0 && !encrypted(slots[i].conn);
+  }
   Face want = wanted_face(p, LINK_SLOTS, millis() % TURN_MS < COMPUTERS_TURN_MS);
+  int who = want == FACE_NONE ? NOBODY : want == FACE_COMPUTER ? COMPUTER : wantedDevice();
+  // NimBLE has one random address for all: it must not change while a device pairs with it, nor before we know which one
+  // a new link came to.
+  if (midway || known != all) who = NOBODY;
+  static int now = NOBODY;
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
-  bool active = adv->isAdvertising(), computers = want == FACE_COMPUTER;
-  if (!active || want != face) {
+  bool active = adv->isAdvertising();
+  if (known == all && (!active || who != now)) {
     if (active) adv->stop();
-    face = FACE_NONE;
-    if (want != FACE_NONE && NimBLEDevice::setOwnAddrType(computers ? BLE_OWN_ADDR_RANDOM : BLE_OWN_ADDR_PUBLIC) &&
-        adv->setAdvertisementData(computers ? computerAdv : ipadAdv) && adv->start())
-      face = want;
+    now = NOBODY;
+    if (who != NOBODY && useAddress(who) && adv->setAdvertisementData(who == COMPUTER ? computerAdv : ipadAdv)) {
+      shown = who;
+      if (adv->start()) now = who;
+    }
   }
   xSemaphoreGive(faceLock);
 }
 
-static void setUpFaces(const uint8_t *mac, const std::string &name) {
+static void setUpFaces(const std::string &name) {
   for (auto *d : {&ipadAdv, &computerAdv}) d->setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
   ipadAdv.setCompleteServices(NimBLEUUID(UUID("0000")));  // no such service: it tells a computer whose board this is
   ipadAdv.addServiceUUID(NimBLEUUID(uint16_t(0x1812)));   // HID
@@ -228,11 +303,6 @@ static void setUpFaces(const uint8_t *mac, const std::string &name) {
   NimBLEAdvertisementData scan;
   scan.setName(name);
   NimBLEDevice::getAdvertising()->setScanResponseData(scan);
-  // The same second address on every start, made from the first: a new one each time left computers with a list of them.
-  uint8_t a[6];
-  for (int i = 0; i < 6; i++) a[i] = mac[5 - i] ^ 0xA5;  // NimBLE's are little-endian
-  a[5] |= 0xC0;                                          // random static: the top two bits set
-  if (!NimBLEDevice::setOwnAddr(a)) log_line("link: no second address for computers");
 }
 
 void link_begin() {
@@ -244,10 +314,9 @@ void link_begin() {
   tableChanged = p.getUChar("table", 0) != TABLE;
   p.end();
 
-  uint8_t mac[6];
   char name[32];
-  esp_read_mac(mac, ESP_MAC_BT);
-  snprintf(name, sizeof name, BOARD_NAME " %02X%02X", mac[4], mac[5]);
+  esp_read_mac(ourMac, ESP_MAC_BT);
+  snprintf(name, sizeof name, BOARD_NAME " %02X%02X", ourMac[4], ourMac[5]);
   NimBLEDevice::init(name);
   NimBLEDevice::setMTU(517);
   NimBLEDevice::setPower(9);  // dBm
@@ -257,7 +326,7 @@ void link_begin() {
   NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
   NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
   NimBLEDevice::setCustomGapHandler(onGap);
-  for (int i = 0; i < NimBLEDevice::getNumBonds() && knownCount < MAX_IPADS; i++) known[knownCount++] = NimBLEDevice::getBondedAddress(i);
+  loadDevices();
 
   server = NimBLEDevice::createServer();
   server->setCallbacks(new OnServer());
@@ -270,21 +339,57 @@ void link_begin() {
   for (auto *c : {in, inNoReply, out}) c->setCallbacks(computer);
   hid_begin(server);
   server->start();
-  setUpFaces(mac, name);
+  setUpFaces(name);
   showFace();
-  log_line("link: %s, %d paired", name, knownCount);
+  log_line("link: %s, device %d of %d paired", name, selected.load(), NimBLEDevice::getNumBonds());
 }
 
 void link_poll() {
+  if (pairing >= 0 && millis() - pairingFrom > PAIRING_MS) pairing = NOBODY;
   for (int i = 0; i < LINK_SLOTS; i++) {
-    int conn = slots[i].conn;
-    if (!slot_idle(peer(i))) continue;
-    log_line("link: conn %d does nothing here, dropped", conn);
-    slots[i].since = millis();  // once
+    int conn = slots[i].conn, d = slots[i].device;
+    if (conn < 0 || slots[i].dropped || !(slot_idle(peer(i)) || (d >= 0 && d != wantedDevice()))) continue;
+    log_line("link: conn %d %s, dropped", conn, d >= 0 && d != wantedDevice() ? "is not the wanted device" : "does nothing here");
+    slots[i].dropped = true;
+    hid_left(conn);
     server->disconnect(conn);
   }
   showFace();
 }
+
+bool link_select(int d) {
+  if (d < 0 || d >= DEVICES || owners[d].isNull()) return false;
+  pairing = NOBODY;
+  if (selected != d) {
+    selected = d;
+    saveDevices();
+  }
+  link_poll();
+  return true;
+}
+
+int link_pair() {
+  for (int d = 0; d < DEVICES; d++) {
+    if (!owners[d].isNull()) continue;
+    pairingFrom = millis();
+    pairing = d;
+    link_poll();
+    return d;
+  }
+  return -1;
+}
+
+bool link_forget(int d) {
+  if (d < 0 || d >= DEVICES || owners[d].isNull()) return false;
+  NimBLEAddress a = owners[d];
+  owners[d] = NimBLEAddress{};
+  saveDevices();
+  NimBLEDevice::deleteBond(a);  // ends its link too
+  return true;
+}
+
+int link_device() { return wantedDevice(); }
+int link_pairing_left() { return pairing >= 0 ? (int)(PAIRING_MS - min(PAIRING_MS, millis() - pairingFrom)) / 1000 : 0; }
 
 bool link_next(Command &c, uint32_t wait_ms) { return xQueueReceive(commands, &c, pdMS_TO_TICKS(wait_ms)) == pdTRUE; }
 

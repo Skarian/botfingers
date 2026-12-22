@@ -54,4 +54,6 @@ func (h *Hand) Type(ctx context.Context, text string) error {
 func (h *Hand) Key(ctx context.Context, combo string) error { return h.send(ctx, "key %s", combo) }
 
 // Home presses the Home key. On the Home Screen already it changes nothing.
-func (h *Hand) Home(ctx context.Context) error { return h.send(ctx, "homescreen") }
+func (h *Hand) Home(ctx context.Context) error {
+	return h.send(ctx, "media 64") // the consumer key Menu: over Bluetooth iPadOS ignores the one named Home
+}
