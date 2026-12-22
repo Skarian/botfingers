@@ -12,6 +12,8 @@ const TAP_GAP: u32 = 80;
 const STAND: u32 = 170;
 /// The longest precise stroke, as a part of the screen; a longer swipe takes several.
 const STROKE: f32 = 0.35;
+/// Moves that a flick needs after a hiccup of the radio.
+const MORE: u32 = 4;
 const STROKE_GAP: u32 = 200;
 /// Between the report that lifts the fingers and the empty one.
 const LIFT: u32 = 12;
@@ -139,6 +141,23 @@ impl<'a> Play<'a> {
             Action::Back => What::Key(Report::media(0, BACK), 40),
         };
         Ok(Play { what, screen, at: 0, done: 0, step: 0 })
+    }
+
+    /// The last report reached the device late. Android then forgets how fast the finger was, and a flick that lifts now has
+    /// no speed: it goes on for some more steps, as far as the screen allows.
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
+    pub fn late(&mut self) {
+        let What::Strokes(s) = &mut self.what else { return };
+        let Path::Line { points, count: 2, .. } = &mut s.path else { return };
+        let sent = self.step.saturating_sub(1); // the number of the last one
+        if s.eased || s.stand > 0 || sent == 0 || sent > s.moving.div_ceil(STEP) {
+            return;
+        }
+        let moving = ((sent + MORE) * STEP).max(s.moving);
+        let to = between(points[0], points[1], moving as f32 / s.moving as f32);
+        if self.screen.holds(to) {
+            (points[1], s.moving) = (to, moving);
+        }
     }
 }
 

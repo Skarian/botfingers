@@ -20,6 +20,8 @@
 
 static const char *TAG = "touch";
 #define PAIRING_MS (3 * 60 * 1000)
+#define LATE_MS 25  // half of what makes Android forget a finger's speed, and some
+#define PRIORITY 18 // above the video
 #define SEND_MS 200 // how long a report waits for room
 
 void ble_store_config_init(void); // has no header
@@ -110,6 +112,13 @@ static void remember(const ble_addr_t *who) {
     nvs_close(h);
 }
 
+// Every how many 1.25 ms the two talk. Often, because Wi-Fi spoils some of it, and Android takes a finger that it has not
+// heard of for 40 ms for one that stands still: a flick then has no speed. On a weak link 4 s may pass without a word.
+static void pace(int interval) {
+    struct ble_gap_upd_params p = {.itvl_min = interval > 9 ? 9 : interval, .itvl_max = interval, .latency = 0, .supervision_timeout = 400};
+    ble_gap_update_params(phone, &p);
+}
+
 static int event(struct ble_gap_event *e, void *arg) {
     struct ble_gap_conn_desc d;
     switch (e->type) {
@@ -128,6 +137,7 @@ static int event(struct ble_gap_event *e, void *arg) {
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (!ble_gap_conn_find(e->conn_update.conn_handle, &d))
             ESP_LOGI(TAG, "pace: every %d us, latency %d, status %d", d.conn_itvl * 1250, d.conn_latency, e->conn_update.status);
+        if (e->conn_update.status && phone >= 0) pace(12); // some take no less than 11.25 or 15 ms
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (e->enc_change.status || ble_gap_conn_find(e->enc_change.conn_handle, &d)) {
@@ -146,9 +156,7 @@ static int event(struct ble_gap_event *e, void *arg) {
             ESP_LOGI(TAG, "paired");
         }
         phone = e->enc_change.conn_handle;
-        // Every 15 ms; on a weak link 4 s may pass without a word.
-        struct ble_gap_upd_params p = {.itvl_min = 12, .itvl_max = 12, .latency = 0, .supervision_timeout = 400};
-        ble_gap_update_params(phone, &p);
+        pace(6);
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: // it has forgotten us, or somebody uses its address
         if (!pairing()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
@@ -171,13 +179,29 @@ static void host(void *arg) {
     nimble_port_freertos_deinit();
 }
 
+uint16_t ble_hs_hci_get_avail_pkts(void); // NimBLE's own: free places in the radio's queue
+static uint16_t places;                   // all of them
+static int64_t delivered;                 // when the last report was
+static int longest;                       // ms between two of this action's
+
+// Returns when the phone has it: only so the next ones keep their distance after a delay.
 static bool send(const hands_report *r) {
-    for (int64_t t = esp_timer_get_time(); phone >= 0;) {
-        struct os_mbuf *m = ble_hs_mbuf_from_flat(r->data, r->len);
-        int e = m ? ble_gatts_notify_custom(phone, inputs[r->id], m) : BLE_HS_ENOMEM;
-        if (e != BLE_HS_ENOMEM) return !e;
-        if (esp_timer_get_time() - t > SEND_MS * 1000) break;
-        vTaskDelay(1);
+    int64_t t = esp_timer_get_time();
+    for (bool sent = false; phone >= 0 && esp_timer_get_time() - t < SEND_MS * 1000; vTaskDelay(1)) {
+        if (!sent) {
+            struct os_mbuf *m = ble_hs_mbuf_from_flat(r->data, r->len);
+            int e = m ? ble_gatts_notify_custom(phone, inputs[r->id], m) : BLE_HS_ENOMEM;
+            if (e && e != BLE_HS_ENOMEM) return false;
+            sent = !e;
+        }
+        if (sent && ble_hs_hci_get_avail_pkts() >= places) {
+            int64_t now = esp_timer_get_time();
+            int gap = delivered ? (now - delivered) / 1000 : 0;
+            if (gap > longest) longest = gap;
+            if (gap > LATE_MS) hands_late();
+            delivered = now;
+            return true;
+        }
     }
     return false;
 }
@@ -188,7 +212,12 @@ const char *touch_do(const char *line) {
     if (!screen_size(&width, &height)) return "no picture yet";
     xSemaphoreTake(one, portMAX_DELAY);
     const char *wrong = hands_start(line, width, height);
+    // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
+    UBaseType_t usual = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, PRIORITY);
     int64_t start = esp_timer_get_time();
+    places = ble_hs_hci_get_avail_pkts();
+    delivered = longest = 0;
     for (hands_report r; !wrong && hands_next(&r);) {
         int64_t early = start + r.at * 1000LL - esp_timer_get_time();
         if (early > 0) vTaskDelay(pdMS_TO_TICKS((early + 999) / 1000));
@@ -199,6 +228,8 @@ const char *touch_do(const char *line) {
             for (int i = 0; i < 3; i++) send(&up[i]); // nothing may stay down
         }
     }
+    ESP_LOGI(TAG, "%s; at most %d ms between two reports", wrong ?: "done", longest);
+    vTaskPrioritySet(NULL, usual);
     xSemaphoreGive(one);
     return wrong;
 }

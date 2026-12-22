@@ -46,6 +46,14 @@ pub unsafe extern "C" fn hands_start(line: *const c_char, width: usize, height: 
 
 #[no_mangle]
 #[link_section = ".cold"]
+pub unsafe extern "C" fn hands_late() {
+    if let Some(p) = (*addr_of_mut!(PLAY)).as_mut() {
+        p.late()
+    }
+}
+
+#[no_mangle]
+#[link_section = ".cold"]
 pub unsafe extern "C" fn hands_next(out: *mut Report) -> bool {
     match (*addr_of_mut!(PLAY)).as_mut().and_then(|p| p.next()) {
         Some(r) => {

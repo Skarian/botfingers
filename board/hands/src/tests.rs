@@ -122,3 +122,35 @@ fn the_report_map_is_whole() {
     assert_eq!(bits, [0, 31 * 8, 8 * 8, 16]);
     assert!(REPORT_MAP.len() <= 512);
 }
+
+#[test]
+fn a_flick_goes_on_after_a_hiccup() {
+    let run = |late_at: usize, line: &str| {
+        let mut points = Default::default();
+        let mut p = Play::new(parse(line, &mut points).unwrap(), SCREEN).unwrap();
+        let mut all = Vec::new();
+        while let Some(r) = p.next() {
+            all.push(r);
+            if all.len() == late_at {
+                p.late();
+            }
+        }
+        all
+    };
+    let line = "flick 640 520 640 250";
+    let usual = run(usize::MAX, line).len();
+    for at in 1..=usual {
+        let r = run(at, line);
+        let down: Vec<_> = r.iter().filter_map(|r| finger(r, 0).map(|p| (r.at as f32, p.1))).collect();
+        assert!(r.len() == usual || (at < usual - 1 && down.len() == at + 4), "late at {at}: {} of {usual}", r.len());
+        if at > 1 && at < usual - 1 {
+            assert!(down.len() >= at + 4, "late at {at}");
+        }
+        let speed = |a: (f32, f32), b: (f32, f32)| (a.1 - b.1) / (b.0 - a.0);
+        let whole = 270. / 112.;
+        assert!(down.windows(2).all(|w| w[1].0 == w[0].0 || (speed(w[0], w[1]) - whole).abs() < 0.2), "late at {at}: {down:?}");
+        assert!(r.last().unwrap().data.iter().all(|&b| b == 0));
+    }
+    assert_eq!(run(10, "flick 640 300 640 2").len(), run(usize::MAX, "flick 640 300 640 2").len(), "no room");
+    assert_eq!(run(10, "swipe 640 500 640 300").len(), run(usize::MAX, "swipe 640 500 640 300").len(), "a swipe stops anyway");
+}

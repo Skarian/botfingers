@@ -28,7 +28,7 @@ static SemaphoreHandle_t picture;   // held while the picture changes or is read
 static atomic_bool want_key;
 static atomic_bool broken;      // the picture is not up to date until the next good one
 static atomic_bool watching;
-static atomic_llong changed_at; // while watching: when it last clearly changed
+static atomic_llong changed_at; // while watching: when the picture came that last clearly changed it
 static uint8_t *looks;
 static atomic_uint came, done;  // pictures so far: received, and through the decoder
 
@@ -88,7 +88,7 @@ static void decode(void *arg) {
                 if (r == 1) {
                     size_t changed = dec_changed();
                     touched += changed;
-                    if (watching && changed && dec_moved(looks)) changed_at = esp_timer_get_time();
+                    if (watching && changed && dec_moved(looks)) changed_at = u.came;
                     broken = false;
                 }
                 xSemaphoreGive(picture);
