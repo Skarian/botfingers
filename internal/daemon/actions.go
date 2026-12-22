@@ -112,13 +112,16 @@ func (c *Conn) scrollCapture(ctx context.Context, req Request, out map[string]an
 		if err != nil {
 			return err
 		}
-		if end = !scrolled(img, next); end {
+		d, diff, found := shift(img, next, w*4/10, w*6/10, h/8)
+		found = found && diff < 8
+		// at the end a list can still settle by a few pixels
+		if end = !scrolled(img, next) || found && max(d, -d) < h/100; end {
 			break
 		}
 		if err := keep(next); err != nil {
 			return err
 		}
-		if d, diff, found := shift(img, next, w*4/10, w*6/10, h/8); found && diff < 8 {
+		if found {
 			moved = append(moved, max(d, -d)*min(shotMax, max(w, h))/max(w, h))
 		}
 		img = next
