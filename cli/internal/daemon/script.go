@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,9 +12,9 @@ import (
 	"github.com/dop251/goja"
 )
 
-// botfingers' code mode: an agent sends a short script of steps it can already foresee, and gets one picture at the
-// end instead of one for each step. The scripts are JavaScript with nothing but the functions here: no files, no
-// network. A script runs blind, so it stops at the first sign that the screen is not what it was written for.
+// botfingers' code mode runs playbooks (app/playbooks.md): saved scripts of steps, with one picture at the end. They are
+// JavaScript with nothing but the functions here: no files, no network. A script runs blind, so it stops at the first
+// sign that the screen is not what it was written for.
 const (
 	scriptSteps    = 100
 	scriptTime     = 2 * time.Minute
@@ -26,8 +25,6 @@ const (
 
 // quietKeys change little on the screen: the next step need not wait for it.
 var quietKeys = map[string]bool{"tab": true, "shift+tab": true, "backspace": true, "space": true, "left": true, "right": true, "up": true, "down": true, "cmd+a": true}
-
-var doesSomething = regexp.MustCompile(`\b(tap|longpress|swipe|drag|type|key|home)\b`)
 
 type scriptRun struct {
 	ready func(context.Context, *Conn, *Request, bool) error
@@ -209,7 +206,12 @@ func (r *scriptRun) bind(args map[string]any) {
 	}
 	text("text", "type")
 	text("keys", "key")
-	vm.Set("home", func() { r.step(Request{Cmd: "button", Text: "HOME"}, options{}, "home()") })
+	vm.Set("home", func(call goja.FunctionCall) goja.Value {
+		var o options
+		r.options(call.Argument(0), &o, "", bad)
+		r.step(Request{Cmd: "button", Text: "HOME"}, o, "home()")
+		return goja.Undefined()
+	})
 	vm.Set("wait", func(n int) {
 		if err := r.settle(); err != nil {
 			r.stop(err)
@@ -239,6 +241,9 @@ func (r *scriptRun) bind(args map[string]any) {
 		}
 		r.pictures, r.pictured = append(r.pictures, out["picture"].(string)), true
 	})
+	if args == nil {
+		args = map[string]any{} // so that a script can say what is missing
+	}
 	vm.Set("args", args)
 }
 
@@ -281,10 +286,6 @@ func (r *scriptRun) run(ctx context.Context, req Request, explain func(error) st
 	if err != nil {
 		return fail(&Problem{Code: "bad_script", What: "The script can't be read, so nothing was sent: " + err.Error(), Next: "Correct it. It is plain JavaScript: the functions wait by themselves, so no await."})
 	}
-	if !doesSomething.MatchString(req.Text) {
-		return fail(&Problem{Code: "bad_script", What: "This script only waits or looks. Nothing was sent.",
-			Next: "Go on from the picture you have: every action already waits until the screen is at rest before its picture. Only if something was still loading there, take a screenshot. Use run_script for two steps or more."})
-	}
 	value, err = r.vm.RunProgram(prog)
 	if err == nil && r.failed == nil {
 		r.failed = r.settle()
@@ -300,7 +301,7 @@ func (r *scriptRun) run(ctx context.Context, req Request, explain func(error) st
 		var thrown *goja.Exception
 		if errors.As(err, &thrown) {
 			r.line = lineOf(thrown.Stack())
-			r.failed = &Problem{Code: "bad_script", What: "The script stopped with an error: " + thrown.Value().String(), Next: "Correct it. The steps before that line were done: go on from the picture."}
+			r.failed = &Problem{Code: "bad_script", What: "The script stopped with an error: " + thrown.Value().String(), Next: "If it asks for something in args, call it again with that. The steps before that line were done: you can go on from the picture with the other tools."}
 		} else {
 			r.failed = &Problem{Code: "script_too_long", What: fmt.Sprintf("The script ran for %v, the longest it may.", scriptTime), Next: "Look at the picture, then go on with a shorter one. Check that no loop runs for ever."}
 		}

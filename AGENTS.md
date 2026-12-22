@@ -30,3 +30,8 @@ See NOTICE for details.
 
 - **Ask the maintainer before you push or open a pull request.** They control the release pace: commit locally, tell them
   what is ready, and push or open the PR only after they say so. This covers every branch and every remote.
+
+- **Playbooks** are saved scripts that do a whole job on the iPad in one call (`run_playbook` with `file`, the full path, and
+  `args`). Use one if it fits; do everything else with the tools one by one. How to build one: `cli/internal/app/playbooks.md`.
+  - `playbooks/ipados/open-app.js` (`name`): opens an app from anywhere.
+  - `playbooks/ipados/open-page.js` (`url`): opens a web page in a new Safari tab from anywhere.

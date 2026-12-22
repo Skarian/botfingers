@@ -63,11 +63,10 @@ func TestScript(t *testing.T) {
 		{"which can't be caught", "try { tap(900, 10); tap(1, 1) } catch (e) {}\ntap(20, 10)", "tap", "nothing_happened"},
 		{"an error of the board stops it", "type('broken'); type('b')", "text", "board lost"},
 		{"mistakes send nothing", "tap(10)", "", "tap needs 2 numbers"},
-		{"one that only waits", "wait(1000); picture()", "", "only waits"},
 		{"nor a word for a number", "tap('clamp', 0)", "", "tap needs 2 numbers"},
 		{"unknown options", "tap(10, 10, {wait: 5})", "", "no option wait here"},
 		{"what is no JavaScript", "tap(10, 10", "", "can't be read"},
-		{"nothing but the functions", "tap(1, 1, require('fs'))", "", "require is not defined"},
+		{"nothing but the functions", "require('fs')", "", "require is not defined"},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			t.Parallel()

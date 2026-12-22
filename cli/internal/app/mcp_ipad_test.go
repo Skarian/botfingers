@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,18 +20,28 @@ func TestNotNumber(t *testing.T) {
 	}
 }
 
-func TestScriptOf(t *testing.T) {
+func TestReadPlaybook(t *testing.T) {
 	js, txt := filepath.Join(t.TempDir(), "a.js"), filepath.Join(t.TempDir(), "a.txt")
 	os.WriteFile(js, []byte("home()"), 0o600)
 	os.WriteFile(txt, []byte("home()"), 0o600)
-	for _, ok := range [][2]string{{"home()", ""}, {"", js}} {
-		if s, err := scriptOf(ok[0], ok[1]); s != "home()" || err != nil {
-			t.Errorf("%v: %q %v", ok, s, err)
-		}
+	if s, err := readPlaybook(js); s != "home()" || err != nil {
+		t.Errorf("%q %v", s, err)
 	}
-	for _, bad := range [][2]string{{"", ""}, {"home()", js}, {"", txt}, {"", "a.js"}, {"", js + ".js"}} {
-		if s, err := scriptOf(bad[0], bad[1]); err == nil {
+	for _, bad := range []string{txt, "a.js", js + ".js", "home()"} {
+		if s, err := readPlaybook(bad); err == nil {
 			t.Errorf("%v gave %q", bad, s)
 		}
+	}
+}
+
+// The guide's example is the playbook that was tested on an iPad.
+func TestPlaybookGuide(t *testing.T) {
+	b, err := os.ReadFile("../../../playbooks/ipados/open-page.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+	if !strings.Contains(plain(playbookGuide), plain(string(b))) {
+		t.Error("the guide shows another open-page.js than playbooks/ipados has")
 	}
 }
