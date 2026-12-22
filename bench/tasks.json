@@ -6,7 +6,7 @@
    "goal": "Find out which version of its operating system this device runs, from its settings, and answer with the version.",
    "check": "The answer is the operating system version that a picture shows."},
   {"id": "e03-switch", "level": "easy",
-   "goal": "In Settings, find the page for the Home Screen and App Library. Flip its switch about notification badges in the App Library, make sure that it changed, then flip it back.",
+   "goal": "In Settings, on the page for the display and its brightness, flip the switch True Tone, make sure that it changed, then flip it back.",
    "check": "The pictures show that switch in the other position after the first flip, and at the end in the position it had at the start."},
   {"id": "e04-scroll-to-row", "level": "easy",
    "goal": "In Settings, scroll the main list until the row Privacy & Security is visible, without opening it.",

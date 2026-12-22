@@ -65,7 +65,7 @@ func touchIgnored(detail string) *Problem {
 	return &Problem{Code: "touch_ignored",
 		What: "The iPad is connected, but swipes on the Home Screen did nothing, either way round.",
 		Next: "Take a screenshot. If the iPad is locked or shows an alert, ask the user to deal with that first. " +
-			"If an icon is dimmed or floats above the dock, the Home Screen is stuck holding it: ask the user to lock the iPad and unlock it. " +
+			"If an icon is dimmed or floats above the dock, the Home Screen itself is stuck: tell the user which icons, and that locking the iPad did not clear this before but a restart may. " +
 			"Otherwise Zoom is most likely off, and iPadOS then ignores the board's touches although keys and Home work. " +
 			"Tell the user: on the iPad open Settings > Accessibility > Zoom and turn on the switch at the top " +
 			"(the picture need not stay magnified: a double tap with three fingers undoes that). Then call start_session.",
