@@ -5,7 +5,7 @@
 
 #define NAME "ESP32 TEST"
 #define SSID "DIRECT-ESP32-TEST"
-// Windows gives up its first try 13 of 22 times on channel 6 and 4 of 10 on channel 1, but 0 of 30 on 11.
+// Windows gives up its first try 28 of 42 times on channel 6 and 4 of 10 on channel 1, but 0 of 30 on 11.
 #define CHANNEL 11
 
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
