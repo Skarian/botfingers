@@ -12,6 +12,10 @@
 #define TOUCH_FINGERS 5
 #define TOUCH_FULL 32767
 #define TOUCH_REPORT_LEN (TOUCH_FINGERS * 6 + 1)
+// The first finger's contact identifier; the others' follow. Never 0: with id 0 iPadOS drew a dragged Home Screen icon
+// under the finger but picked its drop place at half the finger's coordinates (iPad Air 4, 2026-12-21; 0 and 1
+// swapped back and forth with nothing else changed). 0 stays free for the empty slots, which are all zero.
+#define TOUCH_FIRST_ID 1
 
 typedef struct {
   uint8_t on;   // in the report (down, or the lift report that ends it)
@@ -19,7 +23,7 @@ typedef struct {
   uint16_t x, y;
 } touch_contact;
 
-// The report for these contacts (ids are their indexes); the ones not on are left out. Returns the contact count.
+// The report for these contacts (ids are their indexes from TOUCH_FIRST_ID); the ones not on are left out. Returns the contact count.
 static inline int touch_encode(uint8_t *r, const touch_contact *c) {
   int n = 0;
   for (int i = 0; i < TOUCH_REPORT_LEN; i++) r[i] = 0;
@@ -27,7 +31,7 @@ static inline int touch_encode(uint8_t *r, const touch_contact *c) {
     if (!c[i].on) continue;
     uint8_t *p = r + n * 6;
     p[0] = (uint8_t)((c[i].tip ? 1 : 0) | 2);
-    p[1] = (uint8_t)i;
+    p[1] = (uint8_t)(TOUCH_FIRST_ID + i);
     p[2] = (uint8_t)c[i].x;
     p[3] = (uint8_t)(c[i].x >> 8);
     p[4] = (uint8_t)c[i].y;
