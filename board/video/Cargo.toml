@@ -8,7 +8,9 @@ edition = "2021"
 crate-type = ["staticlib"]
 
 [dependencies]
+hands = { path = "../hands" }
 h264 = { path = "../h264" }
+look = { path = "../look" }
 jpeg = { path = "../jpeg" }
 ts = { path = "../ts" }
 

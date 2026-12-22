@@ -1,4 +1,5 @@
 #include "app.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -113,10 +114,14 @@ int home_signal(void) {
     return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
 }
 
-static esp_err_t picture(httpd_req_t *r) {
+static bool allowed(httpd_req_t *r) {
     char q[64], k[sizeof key] = "";
-    if (httpd_req_get_url_query_str(r, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "key", k, sizeof k) != ESP_OK || strcmp(k, key))
-        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "wrong key");
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK && httpd_query_key_value(q, "key", k, sizeof k) == ESP_OK && !strcmp(k, key)) return true;
+    httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "wrong key");
+    return false;
+}
+
+static esp_err_t send_picture(httpd_req_t *r) {
     size_t n;
     const uint8_t *d = screen_jpeg(&n);
     if (!n) return httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "no picture yet");
@@ -127,15 +132,42 @@ static esp_err_t picture(httpd_req_t *r) {
     return e;
 }
 
+static esp_err_t picture(httpd_req_t *r) { return allowed(r) ? send_picture(r) : ESP_OK; }
+
+// Does an action, such as "tap 100 200" (board/hands). The answer is the picture once the screen is at rest again.
+static esp_err_t act(httpd_req_t *r) {
+    if (!allowed(r)) return ESP_OK;
+    char line[300];
+    int n = r->content_len < sizeof line ? httpd_req_recv(r, line, r->content_len) : 0;
+    if (n <= 0) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "no action");
+    line[n] = 0;
+    screen_watch(true);
+    int64_t began = esp_timer_get_time();
+    const char *wrong = touch_do(line);
+    int64_t ended = esp_timer_get_time();
+    if (wrong) {
+        screen_watch(false);
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
+    }
+    bool rest = screen_settle(began, ended);
+    ESP_LOGI(TAG, "an action of %d ms, %s %d ms later", (int)((ended - began) / 1000), rest ? "at rest" : "still moving",
+             (int)((esp_timer_get_time() - ended) / 1000));
+    httpd_resp_set_hdr(r, "X-Screen", rest ? "at rest" : "still moving");
+    return send_picture(r);
+}
+
 void home_serve(void) {
     httpd_handle_t s;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 6144;
     c.core_id = 1;       // where pictures are made
     c.task_priority = 6; // above decoding, or it would have to wait for a pause in the video
+    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     c.max_open_sockets = 2;
     c.lru_purge_enable = true;
     httpd_uri_t u = {.uri = "/picture.jpg", .method = HTTP_GET, .handler = picture};
     ESP_ERROR_CHECK(httpd_start(&s, &c));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s, &u));
+    httpd_uri_t d = {.uri = "/do", .method = HTTP_POST, .handler = act};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s, &d));
 }

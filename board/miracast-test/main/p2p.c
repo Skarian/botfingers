@@ -1,4 +1,5 @@
 #include "app.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -232,9 +233,9 @@ static void advertise(wifi_vendor_ie_type_t type, bool beacon) {
 void p2p_start(const uint8_t mac[6], void (*pressed)(void)) {
     memcpy(self, mac, 6);
     on_press = pressed;
-    queue = xQueueCreate(12, sizeof(frame_t));
+    queue = xQueueCreateWithCaps(12, sizeof(frame_t), MALLOC_CAP_SPIRAM);
     configASSERT(queue);
-    xTaskCreate(worker, "p2p", 6144, NULL, 20, NULL);
+    configASSERT(xTaskCreateWithCaps(worker, "p2p", 6144, NULL, 20, NULL, MALLOC_CAP_SPIRAM) == pdPASS);
     advertise(WIFI_VND_IE_TYPE_BEACON, true);
     advertise(WIFI_VND_IE_TYPE_PROBE_RESP, false);
     advertise(WIFI_VND_IE_TYPE_ASSOC_RESP, true);

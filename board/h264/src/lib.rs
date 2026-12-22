@@ -169,6 +169,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Decodes one NAL unit. True when it completes a picture.
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
     pub fn decode(&mut self, nal: &[u8]) -> Result<bool, Error> {
         let Some(&head) = nal.first() else { return Ok(false) };
         let kind = head & 31;
@@ -196,6 +197,8 @@ impl<'a> Decoder<'a> {
         self.f.reset();
     }
 
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
     fn read_sps(&mut self, b: &mut Bits) -> Result<(), Error> {
         let profile = b.u(8);
         b.u(16);
@@ -254,6 +257,8 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
     fn read_pps(&mut self, b: &mut Bits) -> Result<(), Error> {
         b.ue();
         b.ue();
@@ -296,6 +301,8 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
     fn read_slice(&mut self, b: &mut Bits, key: bool, is_reference: bool) -> Result<bool, Error> {
         let (Some(sps), Some(pps)) = (self.sps, self.pps) else { return Err(NeedKey) };
         let first = b.ue() as usize;

@@ -1,5 +1,6 @@
 // The Rust parts of the board's video: unpacking, decoding (H.264) and encoding (JPEG).
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -22,3 +23,11 @@ const uint8_t *dec_picture(size_t *len, size_t *changed);
 // The last picture's part from (x, y), both multiples of 16, as a JPEG. Its length, or 0 if one of
 // its halves does not fit into half of `out`.
 size_t dec_jpeg(size_t x, size_t y, size_t width, size_t height, int quality, uint8_t *out, size_t len);
+
+// Whether that part of the last picture has clearly changed since the call that last said so. `memory` is 2 * LOOK bytes,
+// kept from call to call.
+#define LOOK (128 * 96)
+bool dec_moved(uint8_t *memory, size_t left, size_t width, size_t height);
+// Has the screen answered an action that lasted from `began` to `ended`, if it last changed at `changed` (all in ms)?
+// 0: wait on, 1: it is at rest, 2: it moves on and on.
+int look_wait(int64_t now, int64_t began, int64_t ended, int64_t changed);

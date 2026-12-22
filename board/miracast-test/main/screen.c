@@ -26,6 +26,10 @@ static atomic_uint used_from, keys; // the oldest data still needed; key frames 
 static QueueHandle_t waiting;
 static SemaphoreHandle_t picture;   // held while the picture changes or is read
 static atomic_bool want_key;
+static atomic_bool broken;      // the picture is not up to date until the next good one
+static atomic_bool watching;
+static atomic_llong changed_at; // while watching: when it last clearly changed
+static uint8_t *looks;
 
 uint8_t *video_room(size_t *len) {
     uint32_t from = used_from;
@@ -49,20 +53,22 @@ static bool is_key(const uint8_t *d, size_t len) {
 
 void video_got(size_t len) {
     if (!len) { // a loss: no picture can build on this one
-        want_key = true;
+        want_key = broken = true;
         return;
     }
     unit_t u = {head, len, is_key(ring + head, len), esp_timer_get_time()};
     if (u.key) keys++;
     if (xQueueSend(waiting, &u, 0) != pdTRUE) {
         if (u.key) keys--;
-        want_key = true;
+        want_key = broken = true;
         return;
     }
     head += (len + 3) & ~3;
 }
 
 bool screen_wants_key(void) { return atomic_exchange(&want_key, false); }
+
+static bool moved(void);
 
 static void decode(void *arg) {
     int64_t since = esp_timer_get_time(), busy = 0, slowest = 0, late = 0, asked = 0;
@@ -83,6 +89,8 @@ static void decode(void *arg) {
                 if (r == 1) {
                     dec_picture(&len, &changed);
                     touched += changed;
+                    if (watching && changed && moved()) changed_at = esp_timer_get_time();
+                    broken = false;
                 }
                 xSemaphoreGive(picture);
                 busy += now - t;
@@ -90,7 +98,7 @@ static void decode(void *arg) {
                 if (now - u.came > late) late = now - u.came;
                 if (r == 1) shown++;
                 else bad++;
-                if (r == -1 || r == -2) want_key = true;
+                if (r == -1 || r == -2) want_key = broken = true;
                 // Half a second behind: go on at a new key frame. Not too often, they take long themselves.
                 if (now - u.came > 500000 && !keys && now - asked > 3000000) {
                     asked = now;
@@ -135,6 +143,54 @@ static void find_part(const uint8_t *p, int wide, int rows) {
     }
 }
 
+// The last picture's size in macroblocks; false: there is none, or of a size we do not know.
+static bool picture_size(size_t len, int *wide, int *high) {
+    *wide = len == PICTURE / 720 * 736 || len == PICTURE ? 80 : len == 960 * 544 * 3 / 2 ? 60 : 0;
+    *high = *wide == 80 ? 720 : 540;
+    return *wide;
+}
+
+bool screen_area(int *left, int *width, int *height, int *whole_width) {
+    if (part.to <= part.from) { // nobody has asked for a picture yet
+        size_t len, changed;
+        int wide, high;
+        xSemaphoreTake(picture, portMAX_DELAY);
+        const uint8_t *p = dec_picture(&len, &changed);
+        if (picture_size(len, &wide, &high)) find_part(p, wide, high / 16);
+        xSemaphoreGive(picture);
+    }
+    *left = part.from * 16;
+    *width = (part.to - part.from) * 16;
+    *whole_width = part.wide * 16;
+    *height = part.wide == 80 ? 720 : 540;
+    return *width > 0;
+}
+
+static bool moved(void) { return dec_moved(looks, part.from * 16, (part.to - part.from) * 16, part.wide == 80 ? 720 : 540); }
+
+void screen_watch(bool on) {
+    watching = false;
+    if (!on) return;
+    int left, width, height, whole;
+    if (!screen_area(&left, &width, &height, &whole)) return;
+    xSemaphoreTake(picture, portMAX_DELAY);
+    moved();
+    changed_at = 0;
+    watching = true;
+    xSemaphoreGive(picture);
+}
+
+bool screen_settle(int64_t began, int64_t ended) {
+    for (;; vTaskDelay(pdMS_TO_TICKS(20))) {
+        int64_t now = esp_timer_get_time();
+        int r = look_wait(now / 1000, began / 1000, ended / 1000, changed_at / 1000);
+        if (r == 1 && (broken || uxQueueMessagesWaiting(waiting) > 2) && now - ended < 3000000) continue; // pictures are missing
+        if (!r) continue;
+        watching = false;
+        return r == 1;
+    }
+}
+
 const uint8_t *screen_jpeg(size_t *size) {
     static uint8_t *out;
     if (!out) out = heap_caps_malloc(JPEG, MALLOC_CAP_SPIRAM);
@@ -143,9 +199,9 @@ const uint8_t *screen_jpeg(size_t *size) {
     size_t len, changed;
     int64_t got = esp_timer_get_time();
     const uint8_t *p = dec_picture(&len, &changed);
-    int wide = len == PICTURE / 720 * 736 || len == PICTURE ? 80 : len == 960 * 544 * 3 / 2 ? 60 : 0, high = wide == 80 ? 720 : 540;
+    int wide, high;
     *size = 0;
-    if (wide) {
+    if (picture_size(len, &wide, &high)) {
         find_part(p, wide, high / 16);
         if (part.to > part.from) *size = dec_jpeg(part.from * 16, 0, (part.to - part.from) * 16, high, 80, out, JPEG);
     }
@@ -176,7 +232,8 @@ void screen_send(void) {
 void screen_start(void) {
     ring = heap_caps_aligned_alloc(64, RING, MALLOC_CAP_SPIRAM);
     uint8_t *a = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM), *b = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM);
-    configASSERT(ring && a && b);
+    looks = heap_caps_calloc(2, LOOK, MALLOC_CAP_SPIRAM);
+    configASSERT(ring && a && b && looks);
     dec_new(a, b, PICTURE);
     waiting = xQueueCreate(128, sizeof(unit_t));
     picture = xSemaphoreCreateMutex();

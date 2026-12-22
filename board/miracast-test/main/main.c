@@ -61,7 +61,8 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
 
 uint8_t channel;
 
-// "j": send the picture. "r": take a recording. "w" + name + byte 31 + password + newline: the home Wi-Fi.
+// "j": send the picture. "r": take a recording. "p": let another phone pair. "d" + a line: an action (touch_do).
+// "w" + name + byte 31 + password + newline: the home Wi-Fi.
 static void keys(void *arg) {
     usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
@@ -69,9 +70,11 @@ static void keys(void *arg) {
         if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) != 1) continue;
         if (k == 'j') screen_send();
         if (k == 'r') sink_listen();
-        if (k != 'w') continue;
-        char line[100] = "";
+        if (k == 'p') touch_pair();
+        if (k != 'w' && k != 'd') continue;
+        char what = k, line[200] = "";
         for (int n = 0; n < sizeof line - 1 && usb_serial_jtag_read_bytes(&k, 1, pdMS_TO_TICKS(1000)) == 1 && k != '\n'; n++) line[n] = k;
+        if (what == 'd') { ESP_LOGI(TAG, "%s: %s", line, touch_do(line) ?: "done"); continue; }
         char *password = strchr(line, 31);
         if (!password) continue;
         *password++ = 0;
@@ -87,6 +90,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
     screen_start();
+    touch_start();
     press = xSemaphoreCreateBinary();
     paired = xSemaphoreCreateBinary();
     xTaskCreatePinnedToCore(keys, "keys", 6144, NULL, 3, NULL, 1);

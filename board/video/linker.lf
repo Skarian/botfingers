@@ -1,5 +1,20 @@
-# From flash the decoder would run at half the speed.
+# From flash the decoder would run at half the speed. What it needs only now and then is marked .cold and stays there.
+[sections:cold]
+entries:
+    .cold+
+
+[sections:cold_data]
+entries:
+    .cold_data+
+
+[scheme:video]
+entries:
+    text -> iram0_text
+    rodata -> dram0_data
+    cold -> flash_text
+    cold_data -> flash_rodata
+
 [mapping:video]
 archive: libvideo.a
 entries:
-    * (noflash)
+    * (video)
