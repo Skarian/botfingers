@@ -18,7 +18,7 @@ fault of ours (a Home Screen stuck after its badge switch was flipped, 2026-12-2
 and only that: {tag} in a task becomes a name of its own for each attempt, bb and six digits, so that what a failed
 attempt leaves behind is easy to find and never in the way of the next. Never edit what the owner made.
 """
-import argparse, base64, collections, datetime, io, json, os, pathlib, random, statistics, subprocess, sys, tempfile, time
+import argparse, base64, collections, datetime, io, json, os, pathlib, random, re, statistics, subprocess, sys, tempfile, time
 
 from PIL import Image, ImageDraw
 
@@ -140,11 +140,10 @@ Reply with one line of JSON: {{"passed": true or false, "why": "one sentence"}}"
     events, _ = claude(["--model", model, "--tools", "", "--input-format", "stream-json"], msg, 180)
     end = next((e for e in reversed(events) if e.get("type") == "result"), {})
     text = end.get("result") or ""
-    try:
-        v = json.loads(text[text.index("{"):text.rindex("}") + 1])
-        return bool(v["passed"]), v["why"], end.get("total_cost_usd", 0)
-    except (ValueError, KeyError):
-        return None, "the judge gave no verdict: " + text[:200], end.get("total_cost_usd", 0)
+    # Not json.loads: a judge that quotes the screen forgets to escape the quotes.
+    if v := re.search(r'"passed":\s*(true|false)\s*,\s*"why":\s*"(.*)"\s*}', text, re.S):
+        return v[1] == "true", v[2], end.get("total_cost_usd", 0)
+    return None, "the judge gave no verdict: " + text[:200], end.get("total_cost_usd", 0)
 
 
 def report(rows):
