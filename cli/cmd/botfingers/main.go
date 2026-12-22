@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 
 	"github.com/onehumanbeing/esp32-iphone-agent/cli/internal/app"
@@ -21,7 +22,7 @@ keyboard (this computer talks to it over Bluetooth too); UxPlay on this computer
   botfingers mcp              the MCP server for an agent, over stdio
   botfingers serve --listen 127.0.0.1:7844 --no-token
                               the same over HTTP (/mcp), to run as a service: the iPad's mirroring then lasts when
-                              an agent ends
+                              an agent ends, and while botfingers itself is replaced
 
 The rest are the esp32agent commands:
 
@@ -63,6 +64,27 @@ func main() {
 		if len(args) == 1 || args[1] != "stop" {
 			daemon.StartUxPlay() // the screen comes up before the board connects
 		}
+	case "serve":
+		if len(args) > 1 && args[1] == "token" {
+			break
+		}
+		if os.Getenv(workerEnv) != "" {
+			os.Unsetenv(workerEnv)
+			app.ServeEnd = stdinClosed()
+			break
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, os.Interrupt)
+		code := superviseServe(exe, args, stop)
+		if code == 0 {
+			daemon.StopUxPlay() // it outlived daemons, so nothing else would end it
+		}
+		os.Exit(code)
 	case "upgrade":
 		fmt.Fprintln(os.Stderr, "botfingers is built from source: pull the botfingers repository, build it and run botfingers setup "+
 			"(upgrade would install esp32agent over it)")

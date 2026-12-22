@@ -39,6 +39,9 @@ const serveTokenFile = "serve-token"
 
 var serveMu sync.Mutex // one tool call at a time, over every transport
 
+// ServeEnd (botfingers): when it closes, serve finishes the call it is in, stops the daemon and returns. nil: never.
+var ServeEnd <-chan struct{}
+
 func (a *App) serve(rest []string) int {
 	fs := newFS(new(string))
 	listen := fs.String("listen", "127.0.0.1:7300", "address for MCP over HTTP (\"\": no HTTP)")
@@ -63,6 +66,14 @@ func (a *App) serve(rest []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	go func() {
+		select {
+		case <-ServeEnd:
+			stop()
+		case <-ctx.Done():
+		}
+	}()
+	drained := make(chan struct{}) // no call is running any more
 	errc := make(chan error, 2)
 	if *listen != "" {
 		l, err := net.Listen("tcp", *listen)
@@ -75,8 +86,18 @@ func (a *App) serve(rest []string) int {
 		}
 		fmt.Fprintf(a.Err, "esp32agent serve: MCP over HTTP on http://%s/mcp (%s)\n", l.Addr(), note)
 		srv := &http.Server{Handler: a.serveHandler(httpToken), ReadHeaderTimeout: 10 * time.Second}
-		go func() { <-ctx.Done(); srv.Close() }()
+		go func() {
+			defer close(drained)
+			<-ctx.Done()
+			if ServeEnd == nil {
+				srv.Close()
+				return
+			}
+			srv.Shutdown(context.Background())
+		}()
 		go func() { errc <- srv.Serve(l) }()
+	} else {
+		close(drained)
 	}
 	if *relay != "" {
 		if _, err := url.ParseRequestURI(*relay); err != nil {
@@ -88,13 +109,17 @@ func (a *App) serve(rest []string) int {
 	go a.keepDaemon(ctx)
 	select {
 	case <-ctx.Done():
-		return 0
 	case err := <-errc:
-		if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
-			return 0
+		if !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+			return a.fail(err)
 		}
-		return a.fail(err)
 	}
+	if ServeEnd != nil {
+		<-drained
+		serveMu.Lock() // for good: keepDaemon must not start another
+		a.Client.StopRunning()
+	}
+	return 0
 }
 
 // keepDaemon asks the daemon for the board's status when serve starts (so the screen is up before the first call) and
@@ -102,14 +127,23 @@ func (a *App) serve(rest []string) int {
 // 10 idle minutes, and the next agent call met a new daemon whose video had no keyframe yet ("video frozen") until
 // Screen Mirroring was restarted (2026-12-06).
 func (a *App) keepDaemon(ctx context.Context) {
-	for {
+	for try := 1; ; try++ {
 		serveMu.Lock()
-		a.Client.Call(daemon.Request{Cmd: "info", Device: os.Getenv("ESP32AGENT_DEVICE")})
+		if ctx.Err() != nil {
+			serveMu.Unlock()
+			return
+		}
+		b, err := a.Client.Call(daemon.Request{Cmd: "info", Device: os.Getenv("ESP32AGENT_DEVICE")})
 		serveMu.Unlock()
+		wait := 2 * time.Minute
+		var r daemon.Response
+		if try <= 3 && (err != nil || json.Unmarshal(b, &r) != nil || r.Status != "ok") {
+			wait = 3 * time.Second // the board takes a moment to notice that the daemon before this one is gone
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Minute):
+		case <-time.After(wait):
 		}
 	}
 }

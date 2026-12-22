@@ -103,6 +103,15 @@ func runUxPlay(exe, dir string) {
 	}
 }
 
+// StopUxPlay ends UxPlay, and with it the iPad's mirroring. Stop the daemon first: it would start it again.
+func StopUxPlay() {
+	if pid := uxplayRunning(os.Getenv("ESP32AGENT_UXPLAY_EXE")); pid != 0 {
+		if p, err := os.FindProcess(int(pid)); err == nil {
+			p.Kill()
+		}
+	}
+}
+
 var uxplayLink struct {
 	sync.Mutex
 	at time.Time
