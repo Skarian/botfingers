@@ -613,15 +613,35 @@ unsafe fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
     }
 }
 
+/// The same for a whole edge of chroma, eight pixels long.
+#[inline(always)]
+unsafe fn flat_chroma<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
+    if UPRIGHT {
+        (0..8).all(|i| {
+            let w = words::word(d, at + i * S);
+            w == words::word(d, at + i * S - 4) && w == w.rotate_left(8)
+        })
+    } else {
+        (0..8).step_by(4).all(|x| {
+            let w = words::word(d, at + x - 2 * S);
+            (1..4).all(|i| w == words::word(d, at + x - 2 * S + i * S))
+        })
+    }
+}
+
 /// Smooths one edge, upright or level, whose far side begins at `at`. `bs` has a strength for each
-/// quarter of the edge.
-pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs: [u8; 4], e: &Edge) {
+/// quarter of the edge. False if nothing changed.
+pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs: [u8; 4], e: &Edge) -> bool {
+    let mut touched = false;
     let (across, along) = if UPRIGHT { (1, S) } else { (S, 1) };
     let n = if LUMA { 4 } else { 2 };
     let reach = if LUMA { 4 } else { 2 };
     assert!(at >= reach * across && at + (4 * n - 1) * along + (reach - 1) * across < d.len());
+    // SAFETY: this and all pixels below are inside, as just checked.
+    if !LUMA && unsafe { flat_chroma::<UPRIGHT>(d, at) } {
+        return false;
+    }
     for (k, bs) in bs.into_iter().enumerate() {
-        // SAFETY: this and all pixels below are inside, as just checked.
         if bs == 0 || (LUMA && unsafe { flat::<UPRIGHT>(d, at + k * 4 * along) }) {
             continue;
         }
@@ -632,6 +652,7 @@ pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs
             if (p0 - q0).abs() >= e.alpha || (p1 - p0).abs() >= e.beta || (q1 - q0).abs() >= e.beta {
                 continue;
             }
+            touched = true;
             let (p2, q2, p3, q3) = if LUMA {
                 (px(q - 3 * across), px(q + 2 * across), px(q - 4 * across), px(q + 3 * across))
             } else {
@@ -682,4 +703,5 @@ pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs
             }
         }
     }
+    touched
 }

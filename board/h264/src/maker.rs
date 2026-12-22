@@ -407,14 +407,30 @@ impl<'a> Maker<'a> {
     }
 
     fn store(&mut self) {
-        self.f.stale[self.at] = 1;
         let at = self.at * BLOCK;
-        for y in 0..16 {
-            unsafe { words::copy::<4>(self.to, at + y * 16, &self.f.y.0, Y0 + y * S) };
+        let rows = (0..16)
+            .map(|y| (y * 16, true, Y0 + y * S))
+            .chain((0..16).map(|y| (PLANE[1] + y * 8, false, C0[y / 8] + y % 8 * S)));
+        // A key frame repeats what has not changed, such as the black beside a phone's screen.
+        let same = !self.s.p
+            && rows.clone().all(|(o, luma, p)| {
+                let (d, n) = if luma { (&self.f.y.0[..], 16) } else { (&self.f.c.0[..], 8) };
+                // SAFETY: a macroblock is inside the picture (see new), the rest inside Fast.
+                (0..n).step_by(4).all(|x| unsafe { words::word(self.from.d, at + o + x) == words::word(d, p + x) })
+            });
+        let had = core::mem::replace(&mut self.f.stale[self.at], !same as u8) == 0;
+        if same && had {
+            return;
         }
-        for y in 0..8 {
-            unsafe { words::copy::<2>(self.to, at + PLANE[1] + y * 8, &self.f.c.0, C0[0] + y * S) };
-            unsafe { words::copy::<2>(self.to, at + PLANE[2] + y * 8, &self.f.c.0, C0[1] + y * S) };
+        for (o, luma, p) in rows {
+            // SAFETY: as above.
+            unsafe {
+                if luma {
+                    words::copy::<4>(self.to, at + o, &self.f.y.0, p);
+                } else {
+                    words::copy::<2>(self.to, at + o, &self.f.c.0, p);
+                }
+            }
         }
     }
 
@@ -512,8 +528,7 @@ impl<'a> Maker<'a> {
                 unsafe { words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, self.to, n + PLANE[2] + y * 8 + 4) };
             }
         }
-        self.smooth_way::<true>(&e.strength[0], e.qp[0]);
-        if e.strength[0][0] != [0; 4] {
+        if self.smooth_way::<true>(&e.strength[0], e.qp[0]) {
             let n = at - BLOCK;
             self.f.stale[self.at - 1] = 1;
             for y in 0..16 {
@@ -534,8 +549,7 @@ impl<'a> Maker<'a> {
                 unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, self.to, n + PLANE[2] + (6 + y) * 8) };
             }
         }
-        self.smooth_way::<false>(&e.strength[1], e.qp[1]);
-        if e.strength[1][0] != [0; 4] {
+        if self.smooth_way::<false>(&e.strength[1], e.qp[1]) {
             let n = at - self.wide * BLOCK;
             self.f.stale[self.at - self.wide] = 1;
             for y in 0..4 {
@@ -547,7 +561,9 @@ impl<'a> Maker<'a> {
             }
         }
     }
-    fn smooth_way<const UPRIGHT: bool>(&mut self, strength: &[[u8; 4]; 4], next_qp: i32) {
+    /// The upright or the level edges. True if pixels of the neighbour changed.
+    fn smooth_way<const UPRIGHT: bool>(&mut self, strength: &[[u8; 4]; 4], next_qp: i32) -> bool {
+        let mut touched = false;
         let across = if UPRIGHT { 1 } else { S };
         for (edge, &bs) in strength.iter().enumerate() {
             if bs == [0; 4] {
@@ -559,18 +575,19 @@ impl<'a> Maker<'a> {
             if edge & 1 == 0 || !self.eights {
                 let e = new(self.s.qp, qp);
                 if !e.off() {
-                    smooth::<UPRIGHT, true>(&mut self.f.y.0, Y0 + edge * 4 * across, bs, &e);
+                    touched |= smooth::<UPRIGHT, true>(&mut self.f.y.0, Y0 + edge * 4 * across, bs, &e) && edge == 0;
                 }
             }
             if edge & 1 == 0 {
                 for (p, offset) in C0.into_iter().zip(self.s.chroma_qp) {
                     let e = new(chroma_qp(self.s.qp, offset), chroma_qp(qp, offset));
                     if !e.off() {
-                        smooth::<UPRIGHT, false>(&mut self.f.c.0, p + edge * 2 * across, bs, &e);
+                        touched |= smooth::<UPRIGHT, false>(&mut self.f.c.0, p + edge * 2 * across, bs, &e) && edge == 0;
                     }
                 }
             }
         }
+        touched
     }
 
     // ---- macroblocks with data

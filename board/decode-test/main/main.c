@@ -85,6 +85,7 @@ static void run(void *arg)
     for (int i = 0; i < frame_count; i++) {
         memcpy(data, clip_start + frames[i].at, frames[i].len);   // video arrives in PSRAM, not in flash
         int64_t t = esp_timer_get_time();
+        if (sample_count < MAX_SAMPLES) samples[sample_count++] = i; // marks where this picture begins
         sampling = true;
         int r = dec_frame(data, frames[i].len);
         sampling = false;
