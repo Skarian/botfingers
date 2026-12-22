@@ -21,7 +21,6 @@ const (
 	esp32Core  = "esp32:esp32@3.3.12"
 	nimble     = "NimBLE-Arduino@2.5.1"
 	fqbn       = "esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB"
-	boardName  = "botfingers"
 )
 
 func setupFirmware(home string, client *daemon.Client) error {
@@ -59,12 +58,12 @@ func setupFirmware(home string, client *daemon.Client) error {
 			return err
 		}
 	}
-	step("building the firmware, named %s", boardName)
+	step("building the firmware")
 	cfg := filepath.ToSlash(filepath.Join(sketch, "nimble_cfg.h"))
 	if strings.Contains(cfg, " ") {
 		return fmt.Errorf("the firmware build cannot take a path with spaces: %s", cfg)
 	}
-	defs := "-DHID_DUAL=1 -DHID_TRANSPORT_BLE=1 -DBOARD_NAME=" + boardName + " -include " + cfg
+	defs := "-include " + cfg
 	build := filepath.Join(dir, "build")
 	if err := arduino("compile", "-b", fqbn, "--build-property", "compiler.cpp.extra_flags="+defs,
 		"--build-property", "compiler.c.extra_flags="+defs, "--build-property", "compiler.c.elf.extra_flags=-Wl,--wrap=tinyusb_init",
@@ -83,23 +82,13 @@ func setupFirmware(home string, client *daemon.Client) error {
 	step("waiting for the board to start, then pairing with it over Bluetooth (its pairing window is open now)")
 	time.Sleep(8 * time.Second)
 	if err := request(client, daemon.Request{Cmd: "pair"}); err != nil {
-		return fmt.Errorf("could not pair over Bluetooth; unplug the board, plug it in again, run botfingers pair within 3 minutes, "+
-			"then botfingers device send hidmode ble and botfingers device send ptrmode touch: %w", err)
+		return fmt.Errorf("could not pair over Bluetooth; unplug the board, plug it in again, then run botfingers pair within 3 minutes: %w", err)
 	}
-	step("setting the board up as a Bluetooth touch screen (it restarts)")
-	for _, cmd := range []string{`net {"mode":"off"}`, "hidmode ble", "ptrmode touch"} {
-		if err := request(client, daemon.Request{Cmd: "send", Text: cmd}); err != nil {
-			return fmt.Errorf("could not set the board up; run botfingers device send %s: %w", cmd, err)
-		}
-		if cmd == "hidmode ble" {
-			time.Sleep(8 * time.Second)
-		}
-	}
-	step(`done. On the iPad: Settings > Bluetooth, forget the old board if it is listed, then pair "%s" when it shows`, boardName)
+	step("done. A new board: on the iPad open Settings > Bluetooth and pair the botfingers under Other Devices, within 3 minutes")
 	return nil
 }
 
-// boardPorts lists the COM ports of the board's USB ids (hardware/hid_bridge/usb_id.h) or its ROM bootloader's.
+// boardPorts lists the COM ports of the board's USB ids (firmware/usb_id.h) or its ROM bootloader's.
 func boardPorts(arduino func(...string) ([]byte, error), pid string) []string {
 	out, err := arduino("board", "list", "--format", "json")
 	if err != nil {
@@ -144,17 +133,17 @@ func bootloader(arduino func(...string) ([]byte, error)) (string, error) {
 	return boot[0], nil
 }
 
-// findSketch is hardware/hid_bridge in the botfingers checkout this is run from.
+// findSketch is firmware/ in the botfingers checkout this is run from.
 func findSketch() (string, error) {
 	dir, _ := os.Getwd()
 	for {
-		s := filepath.Join(dir, "hardware", "hid_bridge")
-		if _, err := os.Stat(filepath.Join(s, "hid_bridge.ino")); err == nil {
+		s := filepath.Join(dir, "firmware")
+		if _, err := os.Stat(filepath.Join(s, "firmware.ino")); err == nil {
 			return s, nil
 		}
 		up := filepath.Dir(dir)
 		if up == dir {
-			return "", errors.New("run botfingers setup firmware inside the botfingers repository (it builds hardware/hid_bridge)")
+			return "", errors.New("run botfingers setup firmware inside the botfingers repository (it builds its firmware folder)")
 		}
 		dir = up
 	}

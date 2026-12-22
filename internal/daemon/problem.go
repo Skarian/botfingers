@@ -29,12 +29,11 @@ func (p *Problem) Error() string {
 }
 
 func noHID(c *Conn) *Problem {
-	n := strings.TrimPrefix(c.Name, "CLI ") // as the iPad's Bluetooth list shows it
 	return &Problem{Code: "ipad_bluetooth_off",
-		What: fmt.Sprintf("This computer reaches the board, but the iPad is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", n),
+		What: fmt.Sprintf("This computer reaches the board, but the iPad is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", c.Name),
 		Next: fmt.Sprintf("Tell the user: on the iPad open Settings > Bluetooth, turn Bluetooth on and tap %q under My Devices. "+
 			"If it is not there or won't connect: tap (i) next to it > Forget This Device, unplug the board and plug it in again, then within 3 minutes tap %q under Other Devices and tap Pair. "+
-			"When they say it is connected, call start_session.", n, n)}
+			"When they say it is connected, call start_session.", c.Name, c.Name)}
 }
 
 func noScreen(m *mirror.Receiver) *Problem {
@@ -58,12 +57,6 @@ func touchIgnored(detail string) *Problem {
 			"Tell the user: on the iPad open Settings > Accessibility > Zoom and turn on the switch at the top " +
 			"(the picture need not stay magnified: a double tap with three fingers undoes that). Then call start_session.",
 		Detail: detail}
-}
-
-func notTouch() *Problem {
-	return &Problem{Code: "board_not_touch", What: "The board is not set up as a touch screen.",
-		Next: "Run `botfingers device send ptrmode touch` on this computer (the board restarts). Then tell the user: on the iPad open Settings > Bluetooth, " +
-			"tap (i) next to the board > Forget This Device, and within 3 minutes pair it again."}
 }
 
 // problem makes any error one the agent can act on.
@@ -116,8 +109,8 @@ func (s *Server) explain(err error, c *Conn, cmd string) error {
 	} else {
 		st, age := c.Status()
 		up, _ := st["up"].(float64)
-		parts = append(parts, fmt.Sprintf("board %s firmware %v, up %.0f s, status %.1f s old, iPad Bluetooth %v, input %v",
-			c.ID, st["fw"], up/1000, age.Seconds(), st["hid"], st["ptr"]))
+		parts = append(parts, fmt.Sprintf("board %s firmware %v, up %.0f s, status %.1f s old, iPad Bluetooth %v",
+			c.ID, st["fw"], up/1000, age.Seconds(), st["hid"]))
 		c.mu.Lock()
 		f, at := c.frame, c.updated
 		c.mu.Unlock()

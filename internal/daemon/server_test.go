@@ -112,7 +112,7 @@ func TestTap(t *testing.T) {
 	c, s := start(t, fakeTransport{b})
 	rec.to(newKeeper(s.Dir))
 	call(t, c, Request{Cmd: "pair"})
-	b.Status(`{"hid":"ok","ptr":"touch"}`)
+	b.Status(`{"hid":"ok"}`)
 	frame := func(rs ...image.Rectangle) {
 		s.show(mirror.Frame{Img: screen(1554, 1080, rs...), New: true, At: time.Now()})
 	}

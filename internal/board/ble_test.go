@@ -14,7 +14,7 @@ func TestConnectedRejectsZeroDevice(t *testing.T) {
 
 func TestBoards(t *testing.T) {
 	all := map[string]*seen{
-		"a": {f: Found{Name: "CLI botfingers E029", Addr: "a"}, svc: true},
+		"a": {f: Found{Name: "botfingers E029", Addr: "a"}, svc: true},
 		"b": {f: Found{Name: "botfingers E029", Addr: "b"}, pad: true}, // the same board, as an iPad sees it: dropped
 		"c": {f: Found{Name: "botfingers 6AD5", Addr: "c"}, pad: true}, // only as an iPad sees it: taken
 		"d": {f: Found{Name: "Keyboard", Addr: "d"}},                   // not a board

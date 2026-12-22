@@ -208,14 +208,14 @@ func (c *Conn) Status() (map[string]any, time.Duration) {
 	return out, time.Since(c.statusAt)
 }
 
-// touchScreen: the board is set up as a touch screen.
-func (c *Conn) touchScreen() bool {
+// firstStatus is the status, waiting for it on a board that has just connected.
+func (c *Conn) firstStatus() map[string]any {
 	st, age := c.Status()
-	for i := 0; i < 15 && age < 0; i++ { // just connected: the first status comes in a moment
+	for i := 0; i < 15 && age < 0; i++ {
 		time.Sleep(200 * time.Millisecond)
 		st, age = c.Status()
 	}
-	return st["ptr"] == "touch"
+	return st
 }
 
 func (c *Conn) info() map[string]any {

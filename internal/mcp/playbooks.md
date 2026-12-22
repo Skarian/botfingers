@@ -15,7 +15,7 @@ same way. Build one when a job comes back and its way hardly changes. For everyt
 5. **Run it three times or more**, from different places: the Home Screen, another app, the app itself already open.
    Look at every picture. Fix what fails, then run all of them again. Make sure it can't pass by luck: opening Safari
    proves nothing if Safari was open.
-6. **Save it** in your project as `playbooks/<system>/<job>.js`, and list it in the project's AGENTS.md or CLAUDE.md:
+6. **Save it** in your project as `playbooks/<system>/<job>.js`, and list it in the project's instructions for agents:
    the full job, its args, where it ends. An agent only uses what it knows of.
 
 Begin the file with what a caller must know:

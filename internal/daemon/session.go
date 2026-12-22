@@ -19,12 +19,8 @@ import (
 // right way round; if it opens only with the axes turned, the iPad is the other way round; if neither, no touch
 // arrives.
 func (c *Conn) start(ctx context.Context, req Request) (string, error) {
-	isTouch := c.touchScreen() // waits for the board's first status
-	if st, _ := c.Status(); st["hid"] != "ok" {
+	if c.firstStatus()["hid"] != "ok" {
 		return "", noHID(c)
-	}
-	if !isTouch {
-		return "", notTouch()
 	}
 	if err := c.screenUp(ctx); err != nil {
 		return "", err
@@ -196,9 +192,6 @@ func (c *Conn) ready(ctx context.Context, req *Request, isTouch bool) error {
 		}
 		if err := c.screenUp(ctx); err != nil || !isTouch {
 			return err
-		}
-		if !c.touchScreen() {
-			return notTouch()
 		}
 		if err := c.place(req); err != nil {
 			return err

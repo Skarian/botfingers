@@ -198,7 +198,6 @@ func TestProblems(t *testing.T) {
 		"board_not_paired":       fmt.Errorf("x: %w", board.ErrNoKey),
 		"board_not_found":        fmt.Errorf("%w; if it was found before, %w", errNotFound, errTaken),
 		"board_taken":            fmt.Errorf("board a251: %w", errTaken),
-		"board_not_touch":        notTouch(),
 		"computer_bluetooth_off": fmt.Errorf("%w: x", board.ErrBluetooth),
 		"several_boards":         fmt.Errorf("%w: a251, 6ad5", errSeveral),
 		"board_link_lost":        fmt.Errorf("%w to ping", errNoAnswer),
@@ -210,7 +209,7 @@ func TestProblems(t *testing.T) {
 			t.Errorf("want %s:\n%s", want, msg)
 		}
 	}
-	if msg := noHID(&Conn{Name: "CLI botfingers A251"}).Error(); !strings.Contains(msg, `"botfingers A251"`) || strings.Contains(msg, "CLI bot") {
+	if msg := noHID(&Conn{Name: "botfingers A251"}).Error(); !strings.Contains(msg, `"botfingers A251"`) {
 		t.Error(msg)
 	}
 }
