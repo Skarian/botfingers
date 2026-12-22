@@ -175,6 +175,13 @@ func TestRecorder(t *testing.T) {
 	}
 }
 
+func TestContentOnly(t *testing.T) {
+	p := padState{shape: shapeOf(screen(1554, 1080))}
+	if !p.contentOnly(screen(1554, 874)) || p.contentOnly(screen(1554, 1080)) || p.contentOnly(screen(1080, 1554)) || (padState{}).contentOnly(screen(1554, 874)) {
+		t.Error("a 16:9 picture from a 1.44:1 screen is an app's content, the screen itself either way up is not")
+	}
+}
+
 func TestHasConnection(t *testing.T) {
 	const out = "  TCP    0.0.0.0:53383   0.0.0.0:0   LISTENING   64624\r\n  TCP    10.0.0.2:53383   10.0.0.3:50766   ESTABLISHED   64624\r\n"
 	if !hasConnection(out, 64624) || hasConnection(out, 6462) || hasConnection(out[:60], 64624) {

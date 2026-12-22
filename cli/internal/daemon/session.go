@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -28,6 +29,19 @@ type padState struct {
 	checked   bool // the orientation was tested or set for this shape
 	landscape bool
 	misses    int // touches in a row that changed nothing
+	shape     float64 // the screen's longer side by its shorter, seen on the Home Screen; 0: not seen
+}
+
+// shapeOf a picture: its longer side by its shorter.
+func shapeOf(img image.Image) float64 {
+	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
+	return max(w, h) / min(w, h)
+}
+
+// contentOnly: an app sends the mirror something other than the iPad's screen. Photos does with an open photo: a
+// 16:9 picture without its buttons (iPadOS 27.3, 2026-12-21).
+func (p padState) contentOnly(img image.Image) bool {
+	return p.shape > 0 && math.Abs(shapeOf(img)-p.shape) > 0.03
 }
 
 func ipad() bool { return os.Getenv("ESP32AGENT_IPAD") != "" && uxplay() }
@@ -54,7 +68,7 @@ func (c *Conn) orientation() string {
 
 func (c *Conn) setTurn(dir string, turn int) error {
 	c.mu.Lock()
-	c.pad = padState{checked: true, landscape: turn%2 == 1}
+	c.pad = padState{checked: true, landscape: turn%2 == 1, shape: c.pad.shape}
 	c.mu.Unlock()
 	return saveTurn(dir, turn)
 }
@@ -113,6 +127,9 @@ func (s *Server) start(ctx context.Context, c *Conn, req Request) (string, error
 	if err != nil {
 		return "", err
 	}
+	c.mu.Lock()
+	c.pad.shape = shapeOf(before)
+	c.mu.Unlock()
 	was := turnFor(landscape(before))
 	var saw []string
 	for _, turn := range []int{was, (was + 2) % 4} {
@@ -365,7 +382,7 @@ func missHint(misses int, cmd string) string {
 	case misses == 1:
 		return "Nothing visible changed. Check on the picture that the target is where you touched and can be pressed. Something slow may still be loading: take a screenshot. A very small change can go unnoticed here."
 	}
-	return fmt.Sprintf("%d touches in a row changed nothing visible. Don't repeat them. If the target is right, call start_session: "+
+	return fmt.Sprintf("%d touches in a row changed nothing visible. Don't repeat them. Try one tap on something that surely reacts, such as another row or tab. If that does nothing either, call start_session (it leaves the app): "+
 		"it tests whether touches arrive at all and whether the iPad was turned round, and says how to fix it.", misses)
 }
 
@@ -382,6 +399,11 @@ func (s *Server) picture(ctx context.Context, c *Conn, out map[string]any) Respo
 	s.recordShot(img, r.Dx(), r.Dy())
 	c.mu.Lock()
 	c.shown = img
+	if c.pad.contentOnly(img) {
+		out["note"] = "CONTENT ONLY: this app shows the mirror just its content (such as an open photo), not the iPad's screen: its buttons are there but not in this picture. " +
+			"A touch lands at the same fraction of the iPad's screen as of this picture, so a button at the top right is still at the top right. " +
+			"get_recording of the action that opened this often shows the buttons."
+	}
 	if time.Since(c.changed) < answerQuiet {
 		out["moving"] = true
 	}
