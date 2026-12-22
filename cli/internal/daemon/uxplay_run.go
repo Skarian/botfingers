@@ -118,13 +118,19 @@ func uxplayConnected() bool {
 	uxplayLink.Lock()
 	defer uxplayLink.Unlock()
 	if time.Since(uxplayLink.at) > 2*time.Second {
-		out, err := exec.Command("netstat", "-ano", "-p", "TCP").Output()
-		if err != nil {
-			log.Printf("uxplay: netstat: %v", err)
-		}
-		uxplayLink.at, uxplayLink.up = time.Now(), hasConnection(string(out), int(pid))
+		uxplayLink.at, uxplayLink.up = time.Now(), connectedTo(int(pid))
 	}
 	return uxplayLink.up
+}
+
+// connectedTo: whether a process has a connection open. Not netstat's "-p TCP": that leaves out IPv6, which the iPad
+// may use.
+func connectedTo(pid int) bool {
+	out, err := exec.Command("netstat", "-ano").Output()
+	if err != nil {
+		log.Printf("uxplay: netstat: %v", err)
+	}
+	return hasConnection(string(out), pid)
 }
 
 // hasConnection reads Windows' netstat -ano: proto, local, remote, state, pid.

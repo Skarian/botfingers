@@ -52,6 +52,10 @@ def claude(args, stdin, timeout):
             pass
     if not events:
         raise SystemExit(f"claude gave nothing back: {err[-800:]}")
+    end = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    if end.get("is_error") and end.get("subtype") == "success":  # how it reports the service's own errors and limits
+        raise SystemExit(f"stopped: the AI service failed, not the task: {end.get('result')}\n"
+                         "Wait for the service or your usage limit, then run the tasks that are left (--tasks).")
     return events, late
 
 
