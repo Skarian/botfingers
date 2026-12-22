@@ -43,9 +43,13 @@ func (a *App) serve(rest []string) int {
 	fs := newFS(new(string))
 	listen := fs.String("listen", "127.0.0.1:7300", "address for MCP over HTTP (\"\": no HTTP)")
 	relay := fs.String("relay", "", "relay URL to dial out to (long-polls URL/next, posts URL/reply/ID)")
+	noToken := fs.Bool("no-token", false, "take requests without the token; only on a loopback --listen address")
 	pos, err := parse(fs, rest)
 	if err != nil {
 		return a.fail(err)
+	}
+	if *noToken && !loopback(*listen) {
+		return a.fail(errors.New("--no-token needs a --listen address on this computer only, such as 127.0.0.1:7300"))
 	}
 	token, path, err := a.serveToken()
 	if err != nil {
@@ -55,7 +59,7 @@ func (a *App) serve(rest []string) int {
 		return a.print(daemon.Response{Status: "ok", Data: map[string]string{"token": token, "file": path}})
 	}
 	if len(pos) > 0 || (*listen == "" && *relay == "") {
-		return a.fail(errors.New("usage: esp32agent serve [--listen ADDR] [--relay URL] | serve token"))
+		return a.fail(errors.New("usage: esp32agent serve [--listen ADDR] [--no-token] [--relay URL] | serve token"))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -65,8 +69,12 @@ func (a *App) serve(rest []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		fmt.Fprintf(a.Err, "esp32agent serve: MCP over HTTP on http://%s/mcp (token: esp32agent serve token)\n", l.Addr())
-		srv := &http.Server{Handler: a.serveHandler(token), ReadHeaderTimeout: 10 * time.Second}
+		httpToken, note := token, "token: esp32agent serve token"
+		if *noToken {
+			httpToken, note = "", "no token: any program on this computer can use it"
+		}
+		fmt.Fprintf(a.Err, "esp32agent serve: MCP over HTTP on http://%s/mcp (%s)\n", l.Addr(), note)
+		srv := &http.Server{Handler: a.serveHandler(httpToken), ReadHeaderTimeout: 10 * time.Second}
 		go func() { <-ctx.Done(); srv.Close() }()
 		go func() { errc <- srv.Serve(l) }()
 	}
@@ -89,19 +97,20 @@ func (a *App) serve(rest []string) int {
 	}
 }
 
-// keepDaemon asks the daemon for the board's status now and then while serve runs. Otherwise the daemon exits after
+// keepDaemon asks the daemon for the board's status when serve starts (so the screen is up before the first call) and
+// now and then while it runs. Otherwise the daemon exits after
 // 10 idle minutes, and the next agent call met a new daemon whose video had no keyframe yet ("video frozen") until
 // Screen Mirroring was restarted (2026-12-06).
 func (a *App) keepDaemon(ctx context.Context) {
 	for {
+		serveMu.Lock()
+		a.Client.Call(daemon.Request{Cmd: "info", Device: os.Getenv("ESP32AGENT_DEVICE")})
+		serveMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(2 * time.Minute):
 		}
-		serveMu.Lock()
-		a.Client.Call(daemon.Request{Cmd: "info", Device: os.Getenv("ESP32AGENT_DEVICE")})
-		serveMu.Unlock()
 	}
 }
 
@@ -135,11 +144,19 @@ func (a *App) serveRPC(body []byte) (*rpcMsg, error) {
 	return a.handleRPC(m), nil
 }
 
+// loopback: whether only this computer can reach a listen address.
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	return err == nil && (host == "localhost" || ip != nil && ip.IsLoopback())
+}
+
+// serveHandler answers MCP over HTTP; token "" takes requests without one (--no-token).
 func (a *App) serveHandler(token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+		if token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			http.Error(w, "missing or wrong token (esp32agent serve token)", http.StatusUnauthorized)
 			return
 		}

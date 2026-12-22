@@ -66,6 +66,25 @@ func TestServeHTTPNeedsTheToken(t *testing.T) {
 	}
 }
 
+func TestServeWithoutATokenStaysOnThisComputer(t *testing.T) {
+	for addr, want := range map[string]bool{"127.0.0.1:7844": true, "localhost:1": true, "[::1]:1": true,
+		":7300": false, "0.0.0.0:7300": false, "192.168.1.5:7300": false, "": false} {
+		if loopback(addr) != want {
+			t.Errorf("loopback(%q) = %v", addr, !want)
+		}
+	}
+	a := &App{Err: io.Discard, Dir: t.TempDir()}
+	srv := httptest.NewServer(a.serveHandler(""))
+	defer srv.Close()
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	if res := post(t, srv.URL+"/mcp", "", "", list); res.StatusCode != http.StatusOK {
+		t.Fatalf("no token: %s", res.Status)
+	}
+	if res := post(t, srv.URL+"/mcp", "", "https://evil.example", list); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign origin: %s", res.Status)
+	}
+}
+
 func TestServeTokenIsMadeOnceAndPrivate(t *testing.T) {
 	t.Setenv("ESP32AGENT_SERVE_TOKEN", "")
 	a := &App{Err: io.Discard, Dir: t.TempDir()}

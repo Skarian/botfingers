@@ -18,7 +18,10 @@ keyboard (this computer talks to it over Bluetooth too); UxPlay on this computer
 
   botfingers setup            build UxPlay into the folder, allow it through the firewall, copy botfingers there
   botfingers setup firmware   flash the board (named botfingers) and set it up for an iPad
-  botfingers mcp              the MCP server for an agent
+  botfingers mcp              the MCP server for an agent, over stdio
+  botfingers serve --listen 127.0.0.1:7844 --no-token
+                              the same over HTTP (/mcp), to run as a service: the iPad's mirroring then lasts when
+                              an agent ends
 
 The rest are the esp32agent commands:
 
