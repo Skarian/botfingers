@@ -135,17 +135,25 @@ static esp_err_t send_picture(httpd_req_t *r) {
 static esp_err_t picture(httpd_req_t *r) { return allowed(r) ? send_picture(r) : ESP_OK; }
 
 // Does an action, such as "tap 100 200" (board/hands). The answer is the picture a moment later. A Galaxy S23+ had finished
-// its animation by then after 146 of 154 actions (2026-12-22); if not, the agent can look again.
+// its animation by then after 146 of 154 actions (2026-12-22); if not, the agent can look again. "&wait=3000" is for actions
+// that are known to take longer, or shorter.
 #define ANSWER_MS 1000
+#define ANSWER_MOST 15000
 static esp_err_t act(httpd_req_t *r) {
     if (!allowed(r)) return ESP_OK;
-    char line[300];
+    char line[300], q[64], v[8], *end;
+    long wait = ANSWER_MS;
+    esp_err_t given = httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK ? httpd_query_key_value(q, "wait", v, sizeof v) : ESP_ERR_NOT_FOUND;
+    if (given != ESP_ERR_NOT_FOUND) {
+        wait = given == ESP_OK && *v ? strtol(v, &end, 10) : -1;
+        if (wait < 0 || wait > ANSWER_MOST || *end) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "wait is 0 to 15000 ms");
+    }
     int n = r->content_len < sizeof line ? httpd_req_recv(r, line, r->content_len) : 0;
     if (n <= 0) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "no action");
     line[n] = 0;
     const char *wrong = touch_do(line);
     if (wrong) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
-    vTaskDelay(pdMS_TO_TICKS(ANSWER_MS));
+    vTaskDelay(pdMS_TO_TICKS(wait));
     screen_catch_up();
     return send_picture(r);
 }
