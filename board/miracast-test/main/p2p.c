@@ -120,7 +120,8 @@ static void probe_response(const uint8_t *to) {
     PUT(&b, 1, 8, 0x8B, 0x96, 0x82, 0x84, 0x0C, 0x18, 0x30, 0x60);
     PUT(&b, 3, 1, CHANNEL);
     PUT(&b, 42, 1, 0);
-    PUT(&b, 48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0); // WPA2, AES, password
+    // WPA2, AES, password. It must be byte for byte what the driver's beacon has, or phones drop the connection.
+    PUT(&b, 48, 26, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0x80, 0, 0, 0, 0, 0x0F, 0xAC, 6);
     PUT(&b, 50, 4, 0x6C, 0x12, 0x24, 0x48);
     PUT(&b, 45, 26, 0x2C, 0x00, 0x17, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     PUT(&b, 61, 22, CHANNEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -164,10 +165,11 @@ static void received(void *arg, wifi_promiscuous_pkt_type_t type) {
     const uint8_t *f = p->payload;
     int len = (int)p->rx_ctrl.sig_len - 4;
     if (type != WIFI_PKT_MGMT || len < 26) return;
-    bool probe = f[0] == 0x40 && f[24] == 0 && f[25] == 7 && !memcmp(f + 26, "DIRECT-", 7);
-    bool action = f[0] == 0xD0 && !memcmp(f + 4, self, 6);
-    bool join = (f[0] == 0x00 || f[0] == 0x20 || f[0] == 0xB0 || f[0] == 0xA0 || f[0] == 0xC0) && !memcmp(f + 4, self, 6);
-    if (!probe && !action && !join) return;
+    // Searches by name for a group, every action frame of Wi-Fi Direct, and all that is sent to us.
+    bool probe = f[0] == 0x40 && f[24] == 0 && f[25] >= 7 && !memcmp(f + 26, "DIRECT-", 7);
+    bool p2p = f[0] == 0xD0 && len >= 32 && f[24] == 4 && f[25] == 9 && !memcmp(f + 26, "\x50\x6F\x9A\x09", 4);
+    bool ours = f[0] != 0x40 && !memcmp(f + 4, self, 6);
+    if (!probe && !p2p && !ours) return;
     static frame_t q; // only the Wi-Fi task comes here
     q.len = len < sizeof q.data ? len : sizeof q.data;
     q.rssi = p->rx_ctrl.rssi;
@@ -183,7 +185,7 @@ static void worker(void *arg) {
         xQueueReceive(queue, &f, portMAX_DELAY);
         const uint8_t *from = f.data + 10, *body = f.data + 24;
         if (f.data[0] == 0x40) {
-            probe_response(from);
+            if (body[1] == 7) probe_response(from); // the driver answers to our full name
             if (memcmp(last, from, 6) || esp_timer_get_time() - last_at > 5000000)
                 ESP_LOGI(TAG, "%02x:%02x:%02x:%02x:%02x:%02x searches for Wi-Fi Direct devices (%d dBm)", from[0], from[1],
                          from[2], from[3], from[4], from[5], f.rssi);
@@ -192,7 +194,8 @@ static void worker(void *arg) {
             continue;
         }
         bool p2p = f.data[0] == 0xD0 && f.len >= 32 && body[0] == 4 && body[1] == 9 && !memcmp(body + 2, "\x50\x6F\x9A\x09", 4);
-        if (p2p && body[6] == 7) {
+        bool ours = !memcmp(f.data + 4, self, 6);
+        if (p2p && ours && body[6] == 7) {
             uint16_t method = asked_method(body + 8, f.data + f.len);
             if (method == PUSH_BUTTON && !active) {
                 active = true;
@@ -201,7 +204,7 @@ static void worker(void *arg) {
             provision_response(from, body[7], method == PUSH_BUTTON ? method : 0);
             ESP_LOGI(TAG, "provision discovery, method %04x: %s", method, method == PUSH_BUTTON ? "accepted" : "refused");
         }
-        ESP_LOGI(TAG, "frame %02x%s from %02x:%02x:%02x:%02x:%02x:%02x, %d bytes", f.data[0], p2p ? " (P2P)" : "", from[0],
+        ESP_LOGI(TAG, "frame %02x%s%s from %02x:%02x:%02x:%02x:%02x:%02x, %d bytes", f.data[0], p2p ? " (P2P)" : "", ours ? "" : " to someone else", from[0],
                  from[1], from[2], from[3], from[4], from[5], f.len);
         ESP_LOG_BUFFER_HEX_LEVEL(TAG, body, f.len - 24, ESP_LOG_INFO);
     }

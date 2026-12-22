@@ -2,8 +2,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NAME "botfingers board"
-#define SSID "DIRECT-bf-botfingers"
+#define NAME "ESP32 TEST"
+#define SSID "DIRECT-ESP32-TEST"
 #define CHANNEL 6
 
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.

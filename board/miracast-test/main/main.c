@@ -5,6 +5,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_wps.h"
 #include "freertos/FreeRTOS.h"
@@ -17,13 +18,22 @@
 
 static const char *TAG = "main";
 static SemaphoreHandle_t press;
+static bool joined;
 
 static void pressed(void) { xSemaphoreGive(press); }
+
+// This is a test: every phone finds a freshly started board.
+static void again(void) {
+    ESP_LOGI(TAG, "starting again");
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
 
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
         ip_event_ap_staipassigned_t *e = data;
         ESP_LOGI(TAG, "STEP 5: the phone has address " IPSTR, IP2STR(&e->ip));
+        joined = true;
         p2p_joined();
         sink_start(e->ip.addr);
         return;
@@ -38,12 +48,13 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     case WIFI_EVENT_AP_STADISCONNECTED: {
         wifi_event_ap_stadisconnected_t *e = data;
         ESP_LOGI(TAG, MACSTR " left, reason %d", MAC2STR(e->mac), e->reason);
+        if (joined) again(); // it also leaves once between the pairing and the joining
         break;
     }
     case WIFI_EVENT_AP_WPS_RG_SUCCESS: ESP_LOGI(TAG, "STEP 3: push button pairing done"); break;
-    case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); break;
-    case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); break;
-    case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); break;
+    case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); again(); break;
+    case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); again(); break;
+    case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); again(); break;
     }
 }
 
@@ -74,6 +85,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20));
 
     esp_wps_config_t wps = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
     strcpy(wps.factory_info.manufacturer, "botfingers");
