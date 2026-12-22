@@ -17,23 +17,36 @@ const (
 	lookOther    = 2  // points changed: worth keeping as another frame of a recording
 )
 
-// settledIPad waits until the screen has answered the last action and come to rest. An answer can take a while to
-// begin (going Home, some 600 ms, 2026-12-21), so a screen that did nothing yet gets a second.
+// When a screen that was touched is at rest (iPad Air 4 mirrored by UxPlay, 27 actions, 2026-12-21): its answer shows
+// 400-900 ms after the touch, what shows sooner is left over from the action before, and an answer can pause for
+// 380 ms halfway (a row lights up, then its tick moves).
+const (
+	answerFirst = 300 * time.Millisecond  // after the action began: no answer shows sooner
+	answerLag   = 600 * time.Millisecond  // after it ended: the answer is on its way
+	answerLast  = 1100 * time.Millisecond // after it ended: no answer by now is none
+	answerQuiet = 450 * time.Millisecond  // without a change: at rest
+	answerMost  = 3 * time.Second         // after it ended: show it as it is
+	perLetter   = 30 * time.Millisecond   // the board says it is done typing before the letters are out
+)
+
+// atRest: whether the screen has answered the action from began to ended and stopped, and whether to stop waiting.
+func atRest(now, began, ended, changed time.Time) (rest, stop bool) {
+	since := now.Sub(ended)
+	wait := answerLast
+	if changed.After(began.Add(answerFirst)) {
+		wait = answerLag
+	}
+	rest = since >= wait && now.Sub(changed) >= answerQuiet
+	return rest, rest || since >= answerMost
+}
+
+// settledIPad waits until the screen is at rest after the last action, or answerMost.
 func (c *Conn) settledIPad(ctx context.Context) {
-	const (
-		quiet    = 300 * time.Millisecond
-		noAnswer = time.Second
-		most     = 2 * time.Second
-	)
-	c.mu.Lock()
-	began := c.actBegan
-	c.mu.Unlock()
-	for start := time.Now(); time.Since(start) < most; {
-		_, _, changed, _ := c.times()
-		if changed.After(began) && time.Since(changed) >= quiet || time.Since(start) >= noAnswer && time.Since(changed) >= quiet {
-			return
-		}
-		if sleepCtx(ctx, 50*time.Millisecond) != nil {
+	for {
+		c.mu.Lock()
+		_, stop := atRest(time.Now(), c.actBegan, c.lastAction.Add(c.typing), c.changed)
+		c.mu.Unlock()
+		if stop || sleepCtx(ctx, 30*time.Millisecond) != nil {
 			return
 		}
 	}

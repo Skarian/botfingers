@@ -88,6 +88,8 @@ type Conn struct {
 	seen look     // the screen when it last clearly changed (look.go)
 	// when the last action began: what changed since is its doing
 	actBegan time.Time
+	typing   time.Duration // how long the last action's letters take to come out
+	shown    image.Image   // the last picture an agent got, in full (zoom)
 }
 
 // KeyGap separates key and type commands: sent back to back, iOS dropped a backspace (2026-10-21).

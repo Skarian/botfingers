@@ -39,6 +39,41 @@ func TestLookClockAndSwitch(t *testing.T) {
 	}
 }
 
+// From the first agent's run, 2026-12-21: ms after the action began, its end, the changes, and when it was at rest.
+func TestAtRest(t *testing.T) {
+	for name, c := range map[string]struct {
+		ended    int
+		changes  []int
+		earliest int
+	}{
+		"left over from the action before, then the answer": {100, []int{29, 530, 909, 1147}, 1147},
+		"an answer that pauses halfway":                     {100, []int{446, 825, 1087}, 1087},
+		"a late answer":                                     {10, []int{857, 1231}, 1231},
+		"no answer":                                         {100, nil, 1100},
+	} {
+		t0 := time.UnixMilli(1e12)
+		at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+		for now := c.ended; ; now += 10 {
+			changed := at(-500)
+			for _, ch := range c.changes {
+				if ch <= now {
+					changed = at(ch)
+				}
+			}
+			if rest, stop := atRest(at(now), t0, at(c.ended), changed); stop {
+				if !rest || now < c.earliest || now > c.earliest+500 {
+					t.Errorf("%s: at rest %v after %d ms", name, rest, now)
+				}
+				break
+			}
+		}
+	}
+	now := time.Now()
+	if rest, stop := atRest(now, now.Add(-4*time.Second), now.Add(-answerMost), now); rest || !stop {
+		t.Error("a video should stop the wait, and not count as rest")
+	}
+}
+
 func code(err error) string {
 	var p *Problem
 	if errors.As(err, &p) {

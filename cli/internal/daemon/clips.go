@@ -42,6 +42,7 @@ type Action struct {
 	Args        string `json:"args,omitempty"` // never typed text, only its length
 	Start       int64  `json:"start_ms"`       // unix ms
 	End         int64  `json:"end_ms"`
+	Picture     int64  `json:"picture_ms,omitempty"` // after Start: when the picture in the reply was taken
 	Orientation string `json:"orientation,omitempty"`
 	Changed     *bool  `json:"changed,omitempty"`
 	Error       string `json:"error,omitempty"`
@@ -195,6 +196,23 @@ func spread(fs []savedFrame, n int) []savedFrame {
 		j++
 	}
 	return out
+}
+
+// moving: whether the screen differs between any of fs.
+func moving(fs []savedFrame) bool {
+	var first look
+	for _, f := range fs {
+		im, err := readJPEG(f.Path)
+		if err != nil {
+			return false
+		}
+		if l := lookAt(im); first == nil {
+			first = l
+		} else if first.diff(l) > lookChanged {
+			return true
+		}
+	}
+	return false
 }
 
 // sheet lays frames out side by side, cols a row, each stamped with its time, width pixels wide.

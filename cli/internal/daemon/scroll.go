@@ -79,6 +79,7 @@ func (s *Server) scrollCapture(ctx context.Context, c *Conn, req Request) Respon
 		return fail(err)
 	}
 	p, end := c.pointer(s.Dir), false
+	var moved []int // how far each swipe took the content, in the small copies' pixels
 	for range n {
 		c.began()
 		err := p.Swipe(ctx, x, y1, x, y2, true)
@@ -97,9 +98,21 @@ func (s *Server) scrollCapture(ctx context.Context, c *Conn, req Request) Respon
 		if err := keep(next); err != nil {
 			return fail(err)
 		}
+		if req.MaxSize > 0 {
+			cx, half := int(x*float64(b.Dx())), b.Dx()/10
+			if d, diff, found := pointer.VShift(img, next, cx-half, cx+half, b.Dy()/8); found && diff < 8 {
+				moved = append(moved, max(d, -d)*min(req.MaxSize, max(b.Dx(), b.Dy()))/max(b.Dx(), b.Dy()))
+			}
+		}
 		img = next
 	}
 	msg := fmt.Sprintf("%d frames, each about half a screen on from the last", len(frames))
+	if req.MaxSize > 0 {
+		msg = fmt.Sprintf("%d pictures, each overlapping the last", len(frames))
+		if len(moved) == len(frames)-1 && len(moved) > 0 {
+			msg += fmt.Sprintf(" (the content moved %v px between them)", moved)
+		}
+	}
 	if end {
 		msg += "; the last swipe moved nothing: the end"
 		if up {

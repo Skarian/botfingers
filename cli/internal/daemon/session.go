@@ -235,7 +235,7 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 	if c, err = s.conn(ctx, req.Device); err != nil {
 		return explained(fail(err))
 	}
-	touch := false
+	touch, args := false, actionArgs(req) // in the agent's own pixels
 	switch req.Cmd {
 	case "tap", "longpress", "swipe", "pinch", "rotate", "drag", "scrollcapture", "lift":
 		touch = true
@@ -255,7 +255,7 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 		}
 		return explained(s.picture(ctx, c, map[string]any{"message": "orientation set"}))
 	case "zoom":
-		return explained(s.zoom(ctx, c, req))
+		return explained(c.zoom(req))
 	case "screenshot":
 		if req.Shot {
 			return explained(s.picture(ctx, c, map[string]any{}))
@@ -279,7 +279,12 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 	}
 	before := c.Frame()
 	c.began()
-	a := rec.begin(req.Cmd, actionArgs(req))
+	if req.Cmd == "text" {
+		c.mu.Lock()
+		c.typing = time.Duration(len([]rune(req.Text))) * perLetter
+		c.mu.Unlock()
+	}
+	a := rec.begin(req.Cmd, args)
 	var r Response
 	if req.Cmd == "start" {
 		how, err := s.start(ctx, c, req)
@@ -304,10 +309,13 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 					}
 				}
 			}
+			a.Picture = time.Now().UnixMilli() - a.Start
 			switch req.Cmd {
 			case "swipe", "drag", "pinch", "rotate":
-				if fs := rec.frames(a.Start, moved.UnixMilli(), a.Start); len(fs) > 1 {
-					if img, err := sheet(spread(fs, 3), 3, shotMax); err == nil {
+				// the picture runs behind the finger
+				fs := spread(rec.frames(a.Start+answerFirst.Milliseconds(), moved.Add(answerLag).UnixMilli(), a.Start), 3)
+				if moving(fs) {
+					if img, err := sheet(fs, 3, shotMax); err == nil {
 						out["strip"], _, _ = jpeg64(img, shotQuality, 0)
 					}
 				}
@@ -324,7 +332,7 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 
 func (c *Conn) began() {
 	c.mu.Lock()
-	c.actBegan = time.Now()
+	c.actBegan, c.typing = time.Now(), 0
 	c.mu.Unlock()
 }
 
@@ -363,15 +371,23 @@ func (s *Server) picture(ctx context.Context, c *Conn, out map[string]any) Respo
 		return fail(err)
 	}
 	s.recordShot(img, r.Dx(), r.Dy())
+	c.mu.Lock()
+	c.shown = img
+	if time.Since(c.changed) < answerQuiet {
+		out["moving"] = true
+	}
+	c.mu.Unlock()
 	out["picture"], out["width"], out["height"], out["orientation"] = pic, r.Dx(), r.Dy(), c.orientation()
 	return ok(out)
 }
 
-// zoom is part of the screen in full detail: req.Pts x1,y1,x2,y2 of the last picture.
-func (s *Server) zoom(ctx context.Context, c *Conn, req Request) Response {
-	img, err := s.frame(ctx, c)
-	if err != nil {
-		return fail(err)
+// zoom is part of the last picture in full detail, not of the screen now: what it shows is where the picture has it.
+func (c *Conn) zoom(req Request) Response {
+	c.mu.Lock()
+	img := c.shown
+	c.mu.Unlock()
+	if img == nil {
+		return fail(&Problem{Code: "no_picture", What: "There is no picture to zoom into yet.", Next: "Take a screenshot first, then use its pixels."})
 	}
 	pts, err := onScreen(req.Pts, req.Of, img.Bounds())
 	if err != nil {

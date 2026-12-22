@@ -28,7 +28,7 @@ var (
 		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call start_session.", schema([]string{"orientation"},
 			map[string]any{"orientation": orientationProp("")})},
 		{"screenshot", "The screen now. Every action returns one already; use this when something was still loading.", schema(nil, map[string]any{})},
-		{"zoom", "Part of the screen in full detail, to read small text. Its pixels are not coordinates: keep using those of the last full picture.", schema([]string{"x1", "y1", "x2", "y2"},
+		{"zoom", "Part of your last full picture in full detail, to read small text (not the screen now: take a screenshot for that). Its pixels are not coordinates: keep using those of the full picture.", schema([]string{"x1", "y1", "x2", "y2"},
 			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp})},
 		{"tap", "Tap at x, y.", schema([]string{"x", "y"}, map[string]any{"x": numProp, "y": numProp,
 			"count": map[string]any{"type": "integer", "description": "2 is a double tap (default 1)"}})},
@@ -58,10 +58,11 @@ var (
 		{"press_key", "Press a key or combination: enter, esc, tab, backspace, space, up, down, left, right, cmd+a, shift+tab ...",
 			schema([]string{"key"}, map[string]any{"key": map[string]any{"type": "string"}})},
 		{"press_home", "Go to the Home Screen.", schema(nil, map[string]any{})},
-		{"get_recording", "How an action played out: the screen is recorded from 0.5 s before each to 1 s after its picture. Lists every kept frame's file and time, and shows them as asked.", schema(nil,
+		{"get_recording", "How an action played out: the screen is recorded from 0.5 s before each to 1 s after its picture.", schema(nil,
 			map[string]any{"action": map[string]any{"type": "integer", "description": "the action's number (default the last)"},
 				"as":    map[string]any{"type": "string", "enum": []string{"sheet", "frame", "video"}, "description": "sheet: six frames in one picture (default); frame: the screen at at_ms, larger; video: makes an MP4 and returns its path"},
-				"at_ms": map[string]any{"type": "integer", "description": "with frame: ms after the action began"}})},
+				"at_ms": map[string]any{"type": "integer", "description": "with frame: ms after the action began"},
+				"files": map[string]any{"type": "boolean", "description": "also list the kept frames' files (default false)"}})},
 		{"device_info", "The state of the board, the iPad's Bluetooth (hid), mirroring and orientation, for finding a fault.", schema(nil, map[string]any{})},
 	}
 )
@@ -161,17 +162,17 @@ func (a *App) callIPad(name string, args map[string]any) map[string]any {
 	if name == "device_info" {
 		return textResult(string(r.Raw), false)
 	}
-	return a.ipadResult(name, r.Raw)
+	return a.ipadResult(name, r.Raw, args["files"] == true)
 }
 
 // ipadResult: pictures first, then one text that says what they are.
-func (a *App) ipadResult(name string, raw json.RawMessage) map[string]any {
+func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[string]any {
 	var d struct {
 		Message, Picture, Strip, Hint, Orientation, Video string
 		PictureError                                      string `json:"picture_error"`
 		Action                                            json.RawMessage
 		Changed                                           *bool
-		Held                                              bool
+		Held, Moving                                      bool
 		Images                                            []string
 		Width, Height                                     int
 		Frames                                            json.RawMessage // a scroll capture's are only paths
@@ -190,7 +191,7 @@ func (a *App) ipadResult(name string, raw json.RawMessage) map[string]any {
 	switch name {
 	case "zoom":
 		show(d.Picture)
-		add("Detail only: coordinates are still those of the last full picture.")
+		add("Part of your last full picture; keep using that picture's coordinates.")
 	case "get_recording":
 		show(d.Picture)
 		add("action %s", d.Action)
@@ -208,7 +209,10 @@ func (a *App) ipadResult(name string, raw json.RawMessage) map[string]any {
 			list = append(list, fmt.Sprintf("%d %s", fs[i].At, filepath.Base(fs[i].Path)))
 		}
 		if len(fs) > 0 {
-			add("%d frames in %s; ms after the action began, and file: %s", len(fs), filepath.Dir(fs[0].Path), strings.Join(list, ", "))
+			add("%d frames from %+d to %+d ms after the action began; picture_ms is when the picture in its reply was taken", len(fs), fs[0].At, fs[len(fs)-1].At)
+			if files {
+				add("in %s, ms and file: %s", filepath.Dir(fs[0].Path), strings.Join(list, ", "))
+			}
 		}
 	default:
 		for _, im := range d.Images {
@@ -228,11 +232,14 @@ func (a *App) ipadResult(name string, raw json.RawMessage) map[string]any {
 			}
 			add("%s", line)
 		}
+		if d.Moving {
+			add("STILL CHANGING when this picture was taken (loading, or a video or animation). Unless that is expected, take a screenshot before you act on it.")
+		}
 		if d.Hint != "" {
 			add("%s", d.Hint)
 		}
 		if d.Strip != "" {
-			add("First picture: the screen during the gesture (no coordinates). Last picture: the screen now.")
+			add("First picture: three moments of the gesture (no coordinates). Last picture: the screen now.")
 		}
 		if d.Picture != "" {
 			a.pic.Store(&[]int{d.Width, d.Height})
