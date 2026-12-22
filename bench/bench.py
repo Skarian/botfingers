@@ -16,7 +16,7 @@ a page zoom. Never the Home Screen, the Dock, multitasking, accessibility, keybo
 mirroring: those are what the tools and this benchmark stand on, and a fault after such a change can't be told from a
 fault of ours (a Home Screen stuck after its badge switch was flipped, 2026-12-21).
 """
-import argparse, base64, collections, datetime, io, json, os, pathlib, statistics, subprocess, sys, tempfile, time
+import argparse, base64, collections, datetime, io, json, os, pathlib, random, statistics, subprocess, sys, tempfile, time
 
 from PIL import Image, ImageDraw
 
@@ -161,7 +161,7 @@ def main():
     ap.add_argument("--tasks", default="", help="ids or their beginnings, or a level; default all")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--label", default="run", help="what is measured, such as baseline or code-mode")
-    ap.add_argument("--judge", default="opus")
+    ap.add_argument("--judge", default="haiku", help="it graded 20 of 20 runs like opus, 10 of them cut short, at 1/30 of the cost; look at failures yourself")
     ap.add_argument("--timeout", type=int, default=300, help="seconds for one attempt")
     ap.add_argument("--budget", type=float, default=1.0, help="dollars for one attempt")
     ap.add_argument("--report", nargs="+", metavar="RESULTS")
@@ -186,7 +186,8 @@ def main():
             raise SystemExit(f"stopped: the device does not work after {last}. Keep it as it is and look at its recordings first.\n{text}\nresults: {root}")
 
     for rep in range(args.reps):
-        for task in tasks:
+        # Apps reopen where the last attempt left them, which can help the next: another order each time, the same in every run.
+        for task in random.Random(rep).sample(tasks, len(tasks)):
             for model in args.models.split(","):
                 # Every attempt starts on the Home Screen, with a device that works: a fault here is not the model's.
                 ready()
