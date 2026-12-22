@@ -1,7 +1,8 @@
 //! The Rust parts for the C side; include/video.h describes them.
 #![no_std]
+use core::ffi::c_void;
 use core::ptr::addr_of_mut;
-use h264::{Decoder, Error, WorkMemory};
+use h264::{Decoder, Error, Team, WorkMemory};
 use ts::{Got, Unpacker};
 
 #[panic_handler]
@@ -16,7 +17,25 @@ static mut WORK: WorkMemory = WorkMemory::new();
 static mut DECODER: Option<Decoder<'static>> = None;
 static mut UNPACKER: Unpacker = Unpacker::new();
 
+type Work<'a> = &'a mut (dyn FnMut() + Send);
+/// The board's two processors, see crew.c.
+struct Crew;
+impl Team for Crew {
+    fn both(&self, mut other: Work, here: Work) {
+        unsafe extern "C" fn run(work: *mut c_void) {
+            (*(work as *mut Work))()
+        }
+        // SAFETY: `other` lives until crew_wait has returned.
+        unsafe { crew_other(run, &mut other as *mut Work as *mut c_void) };
+        here();
+        unsafe { crew_wait() };
+    }
+}
+
 extern "C" {
+    fn crew_start();
+    fn crew_other(run: unsafe extern "C" fn(*mut c_void), arg: *mut c_void);
+    fn crew_wait();
     fn video_room(len: *mut usize) -> *mut u8;
     fn video_got(len: usize);
 }
@@ -38,15 +57,16 @@ pub unsafe extern "C" fn video_rtp(p: *const u8, len: usize) -> u32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn dec_new(a: *mut u8, b: *mut u8, len: usize) {
+    crew_start();
     let pic = |p| core::slice::from_raw_parts_mut(p, len);
-    DECODER = Some(Decoder::new(pic(a), pic(b), &mut *addr_of_mut!(WORK)));
+    DECODER = Some(Decoder::new(pic(a), pic(b), &mut *addr_of_mut!(WORK), &Crew));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn dec_frame(d: *mut u8, len: usize) -> i32 {
+pub unsafe extern "C" fn dec_frame(d: *const u8, len: usize) -> i32 {
     let dec = (*addr_of_mut!(DECODER)).as_mut().unwrap();
     let mut result = 0;
-    h264::nals(core::slice::from_raw_parts_mut(d, len), |nal| match dec.decode(nal) {
+    h264::nals(core::slice::from_raw_parts(d, len), |nal| match dec.decode(nal) {
         Ok(true) => result = 1,
         Ok(false) => {}
         Err(Error::NeedKey) => result = -1,
@@ -59,7 +79,7 @@ pub unsafe extern "C" fn dec_frame(d: *mut u8, len: usize) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn dec_picture(len: *mut usize, changed: *mut usize) -> *const u8 {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    *changed = dec.changed().iter().filter(|&&c| c != 0).count();
+    *changed = dec.changed();
     let (p, _) = dec.picture();
     *len = p.len();
     p.as_ptr()
@@ -70,5 +90,5 @@ pub unsafe extern "C" fn dec_jpeg(x: usize, y: usize, width: usize, height: usiz
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
     let (p, s) = dec.picture();
     let area = jpeg::Area { x, y, width, height };
-    jpeg::encode(p, s.width / 16, area, quality, core::slice::from_raw_parts_mut(out, len)).unwrap_or(0)
+    jpeg::encode(p, s.width / 16, area, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
 }

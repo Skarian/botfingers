@@ -89,7 +89,7 @@ void app_main(void) {
     screen_start();
     press = xSemaphoreCreateBinary();
     paired = xSemaphoreCreateBinary();
-    xTaskCreate(keys, "keys", 6144, NULL, 3, NULL);
+    xTaskCreatePinnedToCore(keys, "keys", 6144, NULL, 3, NULL, 1);
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = false;

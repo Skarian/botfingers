@@ -131,7 +131,8 @@ void home_serve(void) {
     httpd_handle_t s;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 6144;
-    c.core_id = 0;
+    c.core_id = 1;       // where pictures are made
+    c.task_priority = 6; // above decoding, or it would have to wait for a pause in the video
     c.max_open_sockets = 2;
     c.lru_purge_enable = true;
     httpd_uri_t u = {.uri = "/picture.jpg", .method = HTTP_GET, .handler = picture};

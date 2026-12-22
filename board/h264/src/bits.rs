@@ -1,4 +1,4 @@
-//! Reads bits from a NAL unit whose escape bytes are already removed.
+//! Reads the bits of a NAL unit. After two bytes of 0 it has a 3 that does not count.
 
 pub struct Bits<'a> {
     data: &'a [u8],
@@ -11,25 +11,6 @@ pub struct Bits<'a> {
     pub level: [i32; 16],
 }
 
-/// Removes the 3 from every 0 0 3 in place and returns the new length.
-pub fn unescape(d: &mut [u8]) -> usize {
-    let (mut from, mut to, mut zeros) = (0, 0, 0);
-    while from < d.len() {
-        let b = d[from];
-        from += 1;
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        if to + 1 != from {
-            d[to] = b;
-        }
-        to += 1;
-    }
-    to
-}
-
 impl<'a> Bits<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         let last = data.iter().rposition(|&b| b != 0).unwrap_or(0);
@@ -37,6 +18,8 @@ impl<'a> Bits<'a> {
             Some(&b) if b != 0 => last * 8 + 7 - b.trailing_zeros() as usize,
             _ => 0,
         };
+        // Without zeros at the end, there is more to read as long as `next` is inside.
+        let data = &data[..(last + 1).min(data.len())];
         let mut b = Bits { data, next: 0, hold: 0, more: 0, have: 0, end, level: [0; 16] };
         b.hold = b.word();
         b
@@ -44,12 +27,26 @@ impl<'a> Bits<'a> {
     #[inline(always)]
     fn word(&mut self) -> u32 {
         let at = self.next;
-        self.next += 4;
         if let Some(&[a, b, c, d]) = self.data.get(at..at + 4) {
-            u32::from_be_bytes([a, b, c, d])
-        } else {
-            (0..4).fold(0, |w, i| w << 8 | self.data.get(at + i).copied().unwrap_or(0) as u32)
+            let w = u32::from_be_bytes([a, b, c, d]);
+            let threes = w ^ 0x0303_0303; // a byte of 0 where there is a 3
+            if threes.wrapping_sub(0x0101_0101) & !threes & 0x8080_8080 == 0 {
+                self.next += 4;
+                return w;
+            }
         }
+        self.slow_word()
+    }
+    #[inline(never)]
+    fn slow_word(&mut self) -> u32 {
+        (0..4).fold(0, |w, _| {
+            let mut at = self.next;
+            if at >= 2 && self.data.get(at - 2..=at) == Some(&[0, 0, 3]) {
+                at += 1;
+            }
+            self.next = at + 1;
+            w << 8 | self.data.get(at).copied().unwrap_or(0) as u32
+        })
     }
     /// The next 32 bits, first one highest.
     #[inline(always)]

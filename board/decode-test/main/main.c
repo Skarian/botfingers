@@ -49,13 +49,14 @@ static void split(void)
 
 // Where the processor is, sampled at every tick while decoding: profile.py turns it into functions.
 #define MAX_SAMPLES 40000
+#define WATCH 1 // the processor: 1 makes the pixels, 0 reads the stream
 static uint32_t *samples;
 static volatile int sample_count;
 static volatile bool sampling;
 extern void *volatile pxCurrentTCBs[];
 static void IRAM_ATTR sample(void)
 {
-    if (sampling && sample_count < MAX_SAMPLES) samples[sample_count++] = (*(XtExcFrame **)pxCurrentTCBs[1])->pc;
+    if (sampling && sample_count < MAX_SAMPLES) samples[sample_count++] = (*(XtExcFrame **)pxCurrentTCBs[WATCH])->pc;
 }
 
 static int by_size(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
@@ -80,7 +81,7 @@ static void run(void *arg)
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     static int us_key[MAX_FRAMES], us_other[MAX_FRAMES];
     samples = heap_caps_malloc(MAX_SAMPLES * 4, MALLOC_CAP_SPIRAM);
-    esp_register_freertos_tick_hook_for_cpu(sample, 1);
+    esp_register_freertos_tick_hook_for_cpu(sample, WATCH);
     dec_new(a, b, bytes);
     int keys = 0, others = 0;
     for (int i = 0; i < frame_count; i++) {
@@ -110,7 +111,7 @@ static void run(void *arg)
     report("key frames", us_key, keys);
     report("others", us_other, others);
     for (int i = 0; i < sample_count; i++) printf("%s%08lx", i % 12 ? " " : "\npc ", (unsigned long)samples[i]);
-    printf("\nstack left %u\ndone\n", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    printf("\nstack left %u, helper %u\ndone\n", (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("helper")));
     vTaskDelete(NULL);
 }
 

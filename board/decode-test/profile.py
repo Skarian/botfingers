@@ -27,7 +27,7 @@ for p in pcs:
     w = where.get(p, ["?", "?"])
     # The inlined chain runs from the inside out: name it by the last function of the decoder's own.
     chain = [(w[i], re.sub(r".*[\\/]", "", w[i + 1]).split(" ")[0]) for i in range(0, len(w) - 1, 2)]
-    own = [c for c in chain if re.match(r"(maker|pixels|cavlc|bits|lib)\.rs", c[1])]
+    own = [c for c in chain if re.match(r"(reader|line|painter|pixels|words|cavlc|bits|lib)\.rs", c[1])]
     functions[re.sub(r"::h[0-9a-f]{16}|<.*?>", "", (own or chain)[0][0])] += 1
     lines[(own or chain)[0][1]] += 1
 print(len(pcs), "samples in", len(wanted), "pictures")

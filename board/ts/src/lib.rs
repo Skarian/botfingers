@@ -39,10 +39,12 @@ impl Unpacker {
         let n = u16::from_be_bytes([p[2], p[3]]);
         if let Some(last) = self.sequence {
             let gap = n.wrapping_sub(last.wrapping_add(1));
-            if gap > 0x8000 {
+            if gap > u16::MAX - 100 {
                 return; // late or twice
             }
-            if gap > 0 {
+            if gap > 0x8000 {
+                self.fail(&mut got); // far back: another stream begins
+            } else if gap > 0 {
                 self.lost += gap as u32;
                 self.fail(&mut got);
             }
@@ -184,5 +186,13 @@ mod tests {
             s = s.wrapping_add(1);
             feed(&mut u, &mut b, &[p]);
         }
+    }
+
+    #[test]
+    fn a_new_stream_with_lower_numbers() {
+        let (mut u, mut buffer) = (Unpacker::new(), vec![0; 10000]);
+        assert_eq!(feed(&mut u, &mut buffer, &packets(3000, 1, true, &mut 5000)).len(), 1);
+        assert_eq!(feed(&mut u, &mut buffer, &packets(3000, 1, true, &mut 0)).len(), 1);
+        assert_eq!(u.lost, 0);
     }
 }

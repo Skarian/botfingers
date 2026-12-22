@@ -11,12 +11,14 @@ uint32_t video_rtp(const uint8_t *packet, size_t len);
 uint8_t *video_room(size_t *len);
 void video_got(size_t len);
 
+// The rest uses both processors: call it from tasks on processor 1, one at a time.
 // Starts the decoder over, with memory for two pictures of `len` bytes (width * height * 1.5).
 void dec_new(uint8_t *a, uint8_t *b, size_t len);
-// Decodes the data of one picture and overwrites it. 1: a new picture, 0: none yet, -1: a key frame is
+// Decodes the data of one picture. 1: a new picture, 0: none yet, -1: a key frame is
 // needed, -2: damaged, -3: not supported.
-int dec_frame(uint8_t *data, size_t len);
+int dec_frame(const uint8_t *data, size_t len);
 // The last picture, macroblock by macroblock, and how many of those changed.
 const uint8_t *dec_picture(size_t *len, size_t *changed);
-// The last picture's part from (x, y), both multiples of 16, as a JPEG. Its length, or 0 if it does not fit.
+// The last picture's part from (x, y), both multiples of 16, as a JPEG. Its length, or 0 if one of
+// its halves does not fit into half of `out`.
 size_t dec_jpeg(size_t x, size_t y, size_t width, size_t height, int quality, uint8_t *out, size_t len);

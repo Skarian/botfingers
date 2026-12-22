@@ -10,8 +10,8 @@
 #include "mbedtls/base64.h"
 #include <stdatomic.h>
 
-// From packets to the last picture. Packets come in on one processor and pictures are decoded on the
-// other. Between them pictures wait in a ring; if they pile up, decoding goes on at the newest key frame.
+// From packets to the last picture. Packets come in on processor 0. Pictures are decoded on processor 1,
+// with help from what is left of processor 0. Between them pictures wait in a ring; if they pile up, decoding goes on at the newest key frame.
 
 static const char *TAG = "screen";
 #define PICTURE (1280 * 720 * 3 / 2)
@@ -180,5 +180,5 @@ void screen_start(void) {
     dec_new(a, b, PICTURE);
     waiting = xQueueCreate(128, sizeof(unit_t));
     picture = xSemaphoreCreateMutex();
-    configASSERT(xTaskCreatePinnedToCore(decode, "decode", 8192, NULL, 5, NULL, 1) == pdPASS);
+    configASSERT(xTaskCreatePinnedToCore(decode, "decode", 5120, NULL, 5, NULL, 1) == pdPASS);
 }

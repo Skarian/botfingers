@@ -4,23 +4,52 @@
 //! A screen mostly stands still, so a macroblock that does not change must cost nothing. There are
 //! two pictures: the last one and the one being made, which still holds the picture before the last.
 //! `stale` marks where those two differ. An unchanged macroblock that is not stale is already right.
+//!
+//! Two processors share the work, see line.rs.
 #![cfg_attr(not(test), no_std)]
 
 mod bits;
 mod cavlc;
-mod maker;
+mod line;
+mod painter;
 mod pixels;
+mod reader;
 mod words;
 
 use bits::Bits;
-use maker::{Fast, Maker, Slice};
+use core::sync::atomic::AtomicU8;
+use line::{Line, Stale};
+use painter::{Canvas, Painter};
 use pixels::Picture;
+use reader::{Notes, Reader, Slice};
 
 /// The widest and largest picture, in macroblocks of 16x16 pixels.
 pub const MAX_WIDE: usize = 120;
 pub const MAX_BLOCKS: usize = 8160;
 
-pub use maker::Fast as WorkMemory;
+pub use line::Team;
+
+/// The decoder's working memory, about 25 KB: it belongs in the fastest memory.
+pub struct WorkMemory {
+    notes: Notes,
+    canvas: Canvas,
+    line: Line,
+    stale: Stale,
+}
+impl WorkMemory {
+    pub const fn new() -> Self {
+        WorkMemory { notes: Notes::new(), canvas: Canvas::new(), line: Line::new(), stale: Stale([const { AtomicU8::new(1) }; MAX_BLOCKS]) }
+    }
+    fn reset(&mut self) {
+        self.stale.0.iter_mut().for_each(|s| *s.get_mut() = 1);
+        self.canvas.reset();
+    }
+}
+impl Default for WorkMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -59,7 +88,8 @@ struct Pps {
 
 pub struct Decoder<'a> {
     pics: [&'a mut [u8]; 2],
-    f: &'a mut Fast,
+    f: &'a mut WorkMemory,
+    team: &'a dyn Team,
     last: usize, // the picture to build on
     shown: usize,
     sps: Option<Sps>,
@@ -73,16 +103,24 @@ pub struct Decoder<'a> {
 }
 
 /// Calls `each` for every NAL unit of a stream with start codes, without the start code.
-pub fn nals(mut d: &mut [u8], mut each: impl FnMut(&mut [u8])) {
+pub fn nals(mut d: &[u8], mut each: impl FnMut(&[u8])) {
     fn start(d: &[u8]) -> Option<usize> {
-        d.windows(3).position(|w| w == [0, 0, 1])
+        let mut i = 2;
+        while let Some(&b) = d.get(i) {
+            match b {
+                0 => i += 1,
+                1 if d[i - 2..i] == [0, 0] => return Some(i - 2),
+                _ => i += 3, // no start code can have this byte
+            }
+        }
+        None
     }
     let Some(s) = start(d) else { return };
-    d = &mut d[s + 3..];
+    d = &d[s + 3..];
     while let Some(e) = start(d) {
-        let (nal, rest) = d.split_at_mut(e);
+        let (nal, rest) = d.split_at(e);
         each(nal);
-        d = &mut rest[3..];
+        d = &rest[3..];
     }
     each(d);
 }
@@ -94,12 +132,13 @@ impl<'a> Decoder<'a> {
     }
 
     /// The pictures must begin on a word boundary; on a cache line is best.
-    pub fn new(first: &'a mut [u8], second: &'a mut [u8], fast: &'a mut WorkMemory) -> Self {
+    pub fn new(first: &'a mut [u8], second: &'a mut [u8], fast: &'a mut WorkMemory, team: &'a dyn Team) -> Self {
         assert!(first.as_ptr() as usize & 3 == 0 && second.as_ptr() as usize & 3 == 0);
         fast.reset();
         Decoder {
             pics: [first, second],
             f: fast,
+            team,
             last: 0,
             shown: 0,
             sps: None,
@@ -123,21 +162,20 @@ impl<'a> Decoder<'a> {
     pub fn visible(&self) -> Size {
         self.size
     }
-    /// One byte per macroblock: 0 where the last picture is the same as the one before.
-    pub fn changed(&self) -> &[u8] {
+    /// How many macroblocks of the last picture differ from the one before.
+    pub fn changed(&self) -> usize {
         let s = self.sps.unwrap_or_default();
-        &self.f.stale[..s.wide * s.high]
+        (0..s.wide * s.high).filter(|&i| self.f.stale.get(i)).count()
     }
 
-    /// Decodes one NAL unit, changing it in the process. True when it completes a picture.
-    pub fn decode(&mut self, nal: &mut [u8]) -> Result<bool, Error> {
+    /// Decodes one NAL unit. True when it completes a picture.
+    pub fn decode(&mut self, nal: &[u8]) -> Result<bool, Error> {
         let Some(&head) = nal.first() else { return Ok(false) };
         let kind = head & 31;
         if !matches!(kind, 1 | 5 | 7 | 8) {
             return Ok(false);
         }
-        let len = bits::unescape(nal);
-        let mut b = Bits::new(&nal[1..len]);
+        let mut b = Bits::new(&nal[1..]);
         match kind {
             7 => self.read_sps(&mut b).map(|_| false),
             8 => self.read_pps(&mut b).map(|_| false),
@@ -279,7 +317,7 @@ impl<'a> Decoder<'a> {
             self.slice_no = 0;
             self.frame_num = frame_num;
             self.is_reference = is_reference;
-            self.f.new_picture();
+            self.f.notes.new_picture();
         } else if first != self.next {
             return Err(NeedKey); // a slice is missing
         }
@@ -335,29 +373,19 @@ impl<'a> Decoder<'a> {
         let (from, to) = if self.last == 0 { (&*one[0], &mut *two[0]) } else { (&*two[0], &mut *one[0]) };
         let total = sps.wide * sps.high;
         let from = Picture { d: &from[..total * 384], wide: sps.wide, high: sps.high };
-        let mut m = Maker::new(self.f, from, &mut to[..total * 384], first, s, self.slice_no);
-        let mut at = first;
-        while b.more() {
-            if p {
-                let skip = b.ue() as usize;
-                if skip > total - at {
-                    return Err(Damaged);
-                }
-                m.skip(skip);
-                at += skip;
-                if !b.more() {
-                    break;
-                }
-            }
-            if at >= total {
-                return Err(Damaged);
-            }
-            m.coded(b).ok_or(Damaged)?;
-            if b.overrun() {
-                return Err(Damaged);
-            }
-            at += 1;
-        }
+        let WorkMemory { notes, canvas, line, stale } = &mut *self.f;
+        let (writer, mut jobs) = line.open();
+        let to = &mut to[..total * 384];
+        // SAFETY: `to` is as large as `from`, and outlives both.
+        let mut reader = Some(unsafe { Reader::new(notes, stale, from.d, to.as_mut_ptr(), writer, sps.wide, first, s, self.slice_no) });
+        let mut painter = Painter::new(canvas, stale, from, to, s);
+        let (mut end, mut good) = (None, true);
+        self.team.both(
+            // Dropping the reader tells the painter that no more is coming.
+            &mut || end = reader.take().and_then(|mut r| r.slice(b, total)),
+            &mut || jobs.each(|h, d| good = good && painter.paint(h, d).is_some()),
+        );
+        let at = end.filter(|_| good).ok_or(Damaged)?;
         self.next = at;
         if at < total {
             return Ok(false);

@@ -3,6 +3,8 @@
 //! same blocks, so nothing has to be rearranged.
 #![cfg_attr(not(test), no_std)]
 
+use core::ops::Range;
+
 /// Part of a picture. `x` and `y` are multiples of 16.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -140,10 +142,29 @@ fn dct(v: [i32; 8]) -> [i32; 8] {
 
 struct Encoder<'a> {
     out: Out<'a>,
-    divisors: [[i32; 64]; 2],
+    divisors: &'a [[i32; 64]; 2],
     before: [i32; 3],
 }
-impl Encoder<'_> {
+impl<'a> Encoder<'a> {
+    /// Encodes the macroblocks in these rows and columns, up to a whole byte. The length, or None if it does not fit.
+    fn rows(d: &'a mut [u8], divisors: &'a [[i32; 64]; 2], picture: &[u8], wide: usize, y: Range<usize>, x: Range<usize>) -> Option<usize> {
+        let mut e = Encoder { out: Out { d, len: 0, hold: 0, have: 0 }, divisors, before: [0; 3] };
+        for (y, x) in y.flat_map(|y| x.clone().map(move |x| (y, x))) {
+            let block = picture.get((y * wide + x) * 384..)?.get(..384)?;
+            // To fast memory first, and to the range of values a JPEG has: 0 to 255.
+            let mut b = [0u8; 384];
+            for (i, (b, &v)) in b.iter_mut().zip(block).enumerate() {
+                *b = if i < 256 { FULL[v as usize].0 } else { FULL[v as usize].1 };
+            }
+            for at in [0, 8, 128, 136] {
+                e.block(&b, at, 16, 0);
+            }
+            e.block(&b, 256, 8, 1);
+            e.block(&b, 320, 8, 2);
+        }
+        e.out.bits(127, 7);
+        (e.out.len <= e.out.d.len()).then_some(e.out.len)
+    }
     /// Encodes the 8x8 pixels at `at` in rows of `row`.
     fn block(&mut self, d: &[u8], at: usize, row: usize, part: usize) {
         let kind = (part > 0) as usize;
@@ -204,17 +225,22 @@ impl Encoder<'_> {
     }
 }
 
+/// Something to do, for another thread as well.
+pub type Work<'a> = &'a mut (dyn FnMut() + Send);
+
 /// Encodes `area` of a picture that is `wide` macroblocks wide, at a quality from 1 to 100. The colours
-/// are those of video: Y from 16 to 235. Returns the length, or None if `out` is too small.
-pub fn encode(picture: &[u8], wide: usize, area: Area, quality: i32, out: &mut [u8]) -> Option<usize> {
+/// are those of video: Y from 16 to 235. `both` must do two things, best at the same time: they are the
+/// upper and the lower half, which a restart marker keeps independent of each other.
+/// Returns the length, or None if `out` is too small: each half needs to fit into one half of it.
+pub fn encode(picture: &[u8], wide: usize, area: Area, quality: i32, out: &mut [u8], both: impl FnOnce(Work, Work)) -> Option<usize> {
     let scale = if quality < 50 { 5000 / quality.max(1) } else { 200 - 2 * quality.min(100) };
     let quant = QUANT.each_ref().map(|t| t.map(|q| ((q as i32 * scale + 50) / 100).clamp(1, 255) as u8));
-    let mut e = Encoder {
-        out: Out { d: out, len: 0, hold: 0, have: 0 },
-        divisors: [divisors(&quant[0]), divisors(&quant[1])],
-        before: [0; 3],
-    };
-    let o = &mut e.out;
+    let divisors = [divisors(&quant[0]), divisors(&quant[1])];
+    let x = area.x / 16..(area.x + area.width).div_ceil(16);
+    let y = area.y / 16..(area.y + area.height).div_ceil(16);
+    let middle = y.start + y.len().div_ceil(2);
+
+    let mut o = Out { d: out, len: 0, hold: 0, have: 0 };
     o.bytes(&[0xff, 0xd8]);
     for (i, q) in quant.iter().enumerate() {
         o.bytes(&[0xff, 0xdb, 0, 67, i as u8]);
@@ -232,26 +258,30 @@ pub fn encode(picture: &[u8], wide: usize, area: Area, quality: i32, out: &mut [
             o.bytes(value);
         }
     }
+    let restart = ((middle - y.start) * x.len()) as u16;
+    o.bytes(&[0xff, 0xdd, 0, 4, (restart >> 8) as u8, restart as u8]);
     o.bytes(&[0xff, 0xda, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
-    for y in area.y / 16..(area.y + area.height).div_ceil(16) {
-        for x in area.x / 16..(area.x + area.width).div_ceil(16) {
-            let block = picture.get((y * wide + x) * 384..)?.get(..384)?;
-            // To fast memory first, and to the range of values a JPEG has: 0 to 255.
-            let mut b = [0u8; 384];
-            for (i, (b, &v)) in b.iter_mut().zip(block).enumerate() {
-                *b = if i < 256 { FULL[v as usize].0 } else { FULL[v as usize].1 };
-            }
-            for at in [0, 8, 128, 136] {
-                e.block(&b, at, 16, 0);
-            }
-            e.block(&b, 256, 8, 1);
-            e.block(&b, 320, 8, 2);
+
+    let (head, half) = (o.len, out.len() / 2);
+    let (one, two) = out.split_at_mut(half);
+    let one = one.get_mut(head..)?;
+    let (mut top, mut bottom) = (None, None);
+    both(
+        &mut || top = Encoder::rows(one, &divisors, picture, wide, y.start..middle, x.clone()),
+        &mut || bottom = Encoder::rows(two, &divisors, picture, wide, middle..y.end, x.clone()),
+    );
+    let (mut at, bottom) = (head + top?, bottom?);
+    if middle < y.end {
+        out.get_mut(at..at + 2)?.copy_from_slice(&[0xff, 0xd0]);
+        at += 2;
+        if at > half {
+            return None;
         }
+        out.copy_within(half..half + bottom, at);
+        at += bottom;
     }
-    let o = &mut e.out;
-    o.bits(127, 7);
-    o.bytes(&[0xff, 0xd9]);
-    (o.len <= o.d.len()).then_some(o.len)
+    out.get_mut(at..at + 2)?.copy_from_slice(&[0xff, 0xd9]);
+    Some(at + 2)
 }
 
 /// Brightness and colour stretched from the range of video to 0..255.
