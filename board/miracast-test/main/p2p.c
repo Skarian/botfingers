@@ -16,6 +16,7 @@ static uint8_t self[6];
 static void (*on_press)(void);
 static volatile bool active; // the button is "pressed": a phone asked to join
 static QueueHandle_t queue;
+static volatile int heard, heard_p2p, dropped;
 
 typedef struct {
     uint16_t len;
@@ -121,7 +122,7 @@ static void probe_response(const uint8_t *to) {
     PUT(&b, 3, 1, CHANNEL);
     PUT(&b, 42, 1, 0);
     // WPA2, AES, password. It must be byte for byte what the driver's beacon has, or phones drop the connection.
-    PUT(&b, 48, 26, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0x80, 0, 0, 0, 0, 0x0F, 0xAC, 6);
+    PUT(&b, 48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0);
     PUT(&b, 50, 4, 0x6C, 0x12, 0x24, 0x48);
     PUT(&b, 45, 26, 0x2C, 0x00, 0x17, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     PUT(&b, 61, 22, CHANNEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -142,7 +143,13 @@ static void provision_response(const uint8_t *to, uint8_t token, uint16_t method
     wps_attr(&b, 0x1008, m, 2);
     ie_end(&b, ie);
     put_wfd(&b);
-    send("provision response", f, b.p - f);
+    // It asks once and waits long for this answer, which is easily lost: it changes channels in between. One too many
+    // does no harm.
+    static const uint8_t pause[] = {0, 3, 7, 20, 40};
+    for (int i = 0; i < sizeof pause; i++) {
+        vTaskDelay(pdMS_TO_TICKS(pause[i]));
+        send("provision response", f, b.p - f);
+    }
 }
 
 // The WPS "config methods" the phone asks for, or 0.
@@ -169,12 +176,14 @@ static void received(void *arg, wifi_promiscuous_pkt_type_t type) {
     bool probe = f[0] == 0x40 && f[24] == 0 && f[25] >= 7 && !memcmp(f + 26, "DIRECT-", 7);
     bool p2p = f[0] == 0xD0 && len >= 32 && f[24] == 4 && f[25] == 9 && !memcmp(f + 26, "\x50\x6F\x9A\x09", 4);
     bool ours = f[0] != 0x40 && !memcmp(f + 4, self, 6);
+    if (f[0] == 0xD0) heard++;
+    if (p2p) heard_p2p++;
     if (!probe && !p2p && !ours) return;
     static frame_t q; // only the Wi-Fi task comes here
     q.len = len < sizeof q.data ? len : sizeof q.data;
     q.rssi = p->rx_ctrl.rssi;
     memcpy(q.data, f, q.len);
-    xQueueSend(queue, &q, 0);
+    if (!xQueueSend(queue, &q, 0)) dropped++;
 }
 
 static void worker(void *arg) {
@@ -187,8 +196,8 @@ static void worker(void *arg) {
         if (f.data[0] == 0x40) {
             if (body[1] == 7) probe_response(from); // the driver answers to our full name
             if (memcmp(last, from, 6) || esp_timer_get_time() - last_at > 5000000)
-                ESP_LOGI(TAG, "%02x:%02x:%02x:%02x:%02x:%02x searches for Wi-Fi Direct devices (%d dBm)", from[0], from[1],
-                         from[2], from[3], from[4], from[5], f.rssi);
+                ESP_LOGI(TAG, "%02x:%02x:%02x:%02x:%02x:%02x searches for Wi-Fi Direct devices (%d dBm); action frames heard %d, of Wi-Fi Direct %d; %d frames dropped", from[0], from[1],
+                         from[2], from[3], from[4], from[5], f.rssi, heard, heard_p2p, dropped);
             memcpy(last, from, 6);
             last_at = esp_timer_get_time();
             continue;
@@ -234,5 +243,7 @@ void p2p_start(const uint8_t mac[6], void (*pressed)(void)) {
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(received));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
 }
+
+void p2p_paired(void) { active = false; }
 
 void p2p_joined(void) { esp_wifi_set_promiscuous(false); }

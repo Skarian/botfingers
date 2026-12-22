@@ -8,6 +8,7 @@
 
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
 void p2p_start(const uint8_t mac[6], void (*pressed)(void));
+void p2p_paired(void); // the button is no longer pressed
 void p2p_joined(void); // stop listening for other phones: the video needs the radio
 
 // The receiving end of the video: ip is the phone's.

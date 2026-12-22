@@ -2,6 +2,7 @@
 #include "rtsp.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -27,7 +28,7 @@ static void video(void *arg) {
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     ESP_ERROR_CHECK(bind(s, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
     static uint8_t p[2048];
-    int64_t since = esp_timer_get_time();
+    int64_t since = esp_timer_get_time(), last = since;
     int packets = 0, bytes = 0, lost = 0, next = -1;
     bool first = true;
     for (;;) {
@@ -49,6 +50,12 @@ static void video(void *arg) {
             }
         }
         int64_t now = esp_timer_get_time();
+        if (n > 0) last = now;
+        if (!first && now - last > 5000000) { // a still screen sends packets too
+            ESP_LOGW(TAG, "the video stopped: starting again");
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        }
         if (now - since >= 1000000) {
             if (packets) ESP_LOGI(TAG, "video: %d packets, %d kbit/s, %d missing, %u KB kept", packets, (int)(bytes * 8LL * 1000 / (now - since)), lost, (unsigned)(kept_len / 1024));
             packets = bytes = lost = 0;

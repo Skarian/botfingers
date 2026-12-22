@@ -1,4 +1,5 @@
 #include "app.h"
+#include "wps_key.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -17,7 +18,7 @@
 // Does a phone's Smart View connect to an ESP32? It logs each step, from the search to the video packets.
 
 static const char *TAG = "main";
-static SemaphoreHandle_t press;
+static SemaphoreHandle_t press, paired;
 static bool joined;
 
 static void pressed(void) { xSemaphoreGive(press); }
@@ -51,7 +52,7 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         if (joined) again(); // it also leaves once between the pairing and the joining
         break;
     }
-    case WIFI_EVENT_AP_WPS_RG_SUCCESS: ESP_LOGI(TAG, "STEP 3: push button pairing done"); break;
+    case WIFI_EVENT_AP_WPS_RG_SUCCESS: ESP_LOGI(TAG, "STEP 3: push button pairing done"); xSemaphoreGive(paired); break;
     case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); again(); break;
     case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); again(); break;
     case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); again(); break;
@@ -71,6 +72,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
     press = xSemaphoreCreateBinary();
+    paired = xSemaphoreCreateBinary();
     xTaskCreate(keys, "keys", 4096, NULL, 3, NULL);
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
@@ -84,12 +86,15 @@ void app_main(void) {
     snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%08lx%08lx", esp_random(), esp_random());
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    // As other Wi-Fi Direct groups are: no protected management frames, 20 MHz.
+    ESP_ERROR_CHECK(esp_wifi_disable_pmf_config(WIFI_IF_AP));
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20));
+    ESP_ERROR_CHECK(esp_wifi_start());
 
     esp_wps_config_t wps = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
     strcpy(wps.factory_info.manufacturer, "botfingers");
     strcpy(wps.factory_info.device_name, NAME);
+    configASSERT(wps_give_key());
     ESP_ERROR_CHECK(esp_wifi_ap_wps_enable(&wps));
 
     uint8_t mac[6];
@@ -98,7 +103,13 @@ void app_main(void) {
     ESP_LOGI(TAG, "STEP 1: \"" NAME "\" is on the air, " MACSTR ", channel %d", MAC2STR(mac), CHANNEL);
 
     for (;;) {
-        xSemaphoreTake(press, portMAX_DELAY);
-        ESP_LOGI(TAG, "STEP 2: a phone asks to join; button pressed: %s", esp_err_to_name(esp_wifi_ap_wps_start(NULL)));
+        if (xSemaphoreTake(press, pdMS_TO_TICKS(20)))
+            ESP_LOGI(TAG, "STEP 2: a phone asks to join; button pressed: %s", esp_err_to_name(esp_wifi_ap_wps_start(NULL)));
+        if (xSemaphoreTake(paired, 0)) { // ESP-IDF turns WPS off after a success, and its element goes from the beacon
+            vTaskDelay(pdMS_TO_TICKS(150));
+            p2p_paired();
+            wps_give_key();
+            ESP_LOGI(TAG, "ready to pair again: %s", esp_err_to_name(esp_wifi_ap_wps_enable(&wps)));
+        }
     }
 }
