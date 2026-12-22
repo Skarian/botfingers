@@ -114,15 +114,45 @@ static void decode(void *arg) {
     }
 }
 
+// A phone held upright has black bars beside its picture. They are left out, but only what was black in every picture so
+// far: a dark app must not move the edges.
+static struct { int from, to, wide; } part = {.from = 1000};
+static void find_part(const uint8_t *p, int wide, int rows) {
+    if (part.wide != wide) part.from = 1000, part.to = 0, part.wide = wide;
+    for (int y = 0; y < rows; y++) {
+        const uint8_t *row = p + y * wide * 384; // macroblocks of 256 Y, 64 U, 64 V
+        for (int x = 0; x < wide; x++) {
+            if (x >= part.from && x < part.to) x = part.to; // known
+            if (x >= wide) break;
+            const uint8_t *line = row + x * 384 + 8 * 16; // its middle line is enough
+            for (int k = 0; k < 16; k++)
+                if (line[k] > 20) {
+                    if (x < part.from) part.from = x;
+                    if (x >= part.to) part.to = x + 1;
+                    break;
+                }
+        }
+    }
+}
+
 const uint8_t *screen_jpeg(size_t *size) {
     static uint8_t *out;
     if (!out) out = heap_caps_malloc(JPEG, MALLOC_CAP_SPIRAM);
+    int64_t t = esp_timer_get_time();
     xSemaphoreTake(picture, portMAX_DELAY);
     size_t len, changed;
-    dec_picture(&len, &changed);
-    *size = len == PICTURE / 720 * 736 || len == PICTURE ? dec_jpeg(0, 0, 1280, 720, 80, out, JPEG)
-            : len == 960 * 544 * 3 / 2 ? dec_jpeg(0, 0, 960, 540, 80, out, JPEG) : 0;
+    int64_t got = esp_timer_get_time();
+    const uint8_t *p = dec_picture(&len, &changed);
+    int wide = len == PICTURE / 720 * 736 || len == PICTURE ? 80 : len == 960 * 544 * 3 / 2 ? 60 : 0, high = wide == 80 ? 720 : 540;
+    *size = 0;
+    if (wide) {
+        find_part(p, wide, high / 16);
+        if (part.to > part.from) *size = dec_jpeg(part.from * 16, 0, (part.to - part.from) * 16, high, 80, out, JPEG);
+    }
     xSemaphoreGive(picture);
+    int64_t end = esp_timer_get_time();
+    ESP_LOGI(TAG, "picture from x %d, %d wide: waited %d ms, made in %d ms, %u bytes", part.from * 16, (part.to - part.from) * 16, (int)((got - t) / 1000),
+             (int)((end - got) / 1000), (unsigned)*size);
     return out;
 }
 
