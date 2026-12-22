@@ -41,7 +41,7 @@ var (
 		{"scroll_capture", "Read a long screen: swipes about half a screen at a time and returns every picture, until the end or max_swipes. Better than single swipes for reading.", schema(nil,
 			map[string]any{"direction": map[string]any{"type": "string", "enum": []string{"down", "up"}, "description": "down: toward the end (default)"},
 				"max_swipes": map[string]any{"type": "integer", "description": "default 5, at most 20"}})},
-		{"drag", "One finger down at the first point, along the path without a break, then up: sliders, scrubbing, drawing (many apps scroll instead unless their "Draw with Finger" is on). iPadOS may swallow about the first 16 px of movement, so check where a slider landed and correct it. With hold_ms about 800 it picks a thing up first (icons, list rows, text, files).", schema([]string{"path"},
+		{"drag", "One finger down at the first point, along the path without a break, then up: sliders, scrubbing, drawing (many apps scroll instead unless their setting Draw with Finger is on). iPadOS may swallow about the first 16 px of movement, so check where a slider landed and correct it. With hold_ms about 800 it picks a thing up first (icons, list rows, text, files).", schema([]string{"path"},
 			map[string]any{"path": map[string]any{"type": "array", "items": numProp, "description": "x1, y1, x2, y2, ...: two points or more, or only the next points while a finger is held down"},
 				"hold_ms":     map[string]any{"type": "integer", "description": "hold still this long before moving (default 0)"},
 				"duration_ms": map[string]any{"type": "integer", "description": "how long the move takes (default by its length)"},
@@ -169,13 +169,13 @@ func (a *App) callIPad(name string, args map[string]any) map[string]any {
 func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[string]any {
 	var d struct {
 		Message, Picture, Strip, Hint, Note, Orientation, Video string
-		PictureError                                      string `json:"picture_error"`
-		Action                                            json.RawMessage
-		Changed                                           *bool
-		Held, Moving                                      bool
-		Images                                            []string
-		Width, Height                                     int
-		Frames                                            json.RawMessage // a scroll capture's are only paths
+		PictureError                                            string `json:"picture_error"`
+		Action                                                  json.RawMessage
+		Changed                                                 *bool
+		Held, Moving                                            bool
+		Images                                                  []string
+		Width, Height                                           int
+		Frames                                                  json.RawMessage // a scroll capture's are only paths
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return textResult("daemon_failed: an answer that can't be read.\nNEXT: Take a screenshot before trying again.\nDETAILS: "+err.Error(), true)

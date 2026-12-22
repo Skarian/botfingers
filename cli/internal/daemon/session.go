@@ -28,7 +28,7 @@ var orientations = []string{"portrait", "landscape", "portrait_reversed", "lands
 type padState struct {
 	checked   bool // the orientation was tested or set for this shape
 	landscape bool
-	misses    int // touches in a row that changed nothing
+	misses    int     // touches in a row that changed nothing
 	shape     float64 // the screen's longer side by its shorter, seen on the Home Screen; 0: not seen
 }
 
