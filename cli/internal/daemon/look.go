@@ -142,3 +142,10 @@ func sameScreen(a, b image.Image) bool {
 	}
 	return true
 }
+
+// movedOn: whether another screen came under the finger after the agent's last picture was taken. Calendar pauses for
+// half a second between closing "Delete this event?" and removing the event: an agent that was shown the pause tapped
+// Delete again, and hit another event (2026-12-21). Of 1290 recorded touches this holds back that one only.
+func movedOn(shown, now image.Image, x, y float64) bool {
+	return changedAt(shown, now, x, y) && lookAt(shown).diff(lookAt(now)) > lookW*lookH/100
+}

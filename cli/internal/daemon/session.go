@@ -305,6 +305,11 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 
 	if req.Cmd != "start" {
 		if err := s.ready(ctx, c, &req, touch); err != nil {
+			if p, is := err.(*Problem); is && p.Code == "screen_changed" {
+				if r := s.picture(ctx, c, map[string]any{"hint": p.Error()}); r.err == nil {
+					return r
+				}
+			}
 			return explained(fail(err))
 		}
 	}
@@ -367,7 +372,9 @@ func (s *Server) ready(ctx context.Context, c *Conn, req *Request, touch bool) (
 		err = noHID(c)
 	} else if req.Shot {
 		if err = s.videoState(ctx, c); err == nil && touch {
-			err = c.place(req)
+			if err = c.place(req); err == nil {
+				err = c.stale(req)
+			}
 		}
 	}
 	if err == nil {
@@ -380,8 +387,25 @@ func (s *Server) ready(ctx context.Context, c *Conn, req *Request, touch bool) (
 	return &p
 }
 
+// stale holds back a touch that was meant for what is no longer there. Only once: a video never stops changing.
+func (c *Conn) stale(req *Request) error {
+	if req.Cmd != "tap" && req.Cmd != "longpress" && req.Cmd != "drag" || len(req.Pts) < 2 {
+		return nil
+	}
+	now := c.Frame()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.shown == nil || c.acting || c.refused || !movedOn(c.shown, now, req.Pts[0], req.Pts[1]) {
+		return nil
+	}
+	c.refused = true
+	return &Problem{Code: "screen_changed", What: "The screen changed after your last picture was taken, also where you wanted to touch. Nothing was sent.",
+		Next: "Look at the new picture: your last action may have worked after all. Then decide again."}
+}
+
 func (c *Conn) began() {
 	c.mu.Lock()
+	c.acting, c.refused = true, false
 	c.actBegan, c.typing, c.toldSame = time.Now(), 0, false
 	c.mu.Unlock()
 }
@@ -422,7 +446,7 @@ func (s *Server) picture(ctx context.Context, c *Conn, out map[string]any) Respo
 	}
 	s.recordShot(img, r.Dx(), r.Dy())
 	c.mu.Lock()
-	c.shown = img
+	c.shown, c.acting = img, false
 	if c.pad.contentOnly(img) {
 		out["note"] = "CONTENT ONLY: this app shows the mirror just its content (such as an open photo), not the iPad's screen: its buttons are there but not in this picture. " +
 			"A touch lands at the same fraction of the iPad's screen as of this picture, so a button at the top right is still at the top right. " +

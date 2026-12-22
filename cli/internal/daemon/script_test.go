@@ -120,3 +120,22 @@ func TestSmallChanges(t *testing.T) {
 		t.Error("sameScreen misses a ticked box, or sees one where none is")
 	}
 }
+
+func TestTouchForAnOldPicture(t *testing.T) {
+	dialog, after := screen(1554, 1080, image.Rect(600, 300, 1000, 900)), screen(1554, 1080)
+	c := &Conn{frame: after, shown: dialog}
+	tap := &Request{Cmd: "tap", Pts: []float64{800, 600}}
+	if err := c.stale(&Request{Cmd: "tap", Pts: []float64{100, 100}}); err != nil {
+		t.Error("held back where nothing changed:", err)
+	}
+	if err := c.stale(tap); err == nil {
+		t.Error("a tap on a dialog that has gone was let through")
+	}
+	if err := c.stale(tap); err != nil {
+		t.Error("held back twice:", err)
+	}
+	c.began() // the next steps of a script have no picture of their own
+	if err := c.stale(tap); err != nil {
+		t.Error("held back in the middle of a script:", err)
+	}
+}
