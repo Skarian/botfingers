@@ -26,10 +26,7 @@ func (c *Conn) ipadAbsolute() (int, bool) {
 	if !c.touchScreen() {
 		return 0, true
 	}
-	if f := c.Frame(); f != nil && f.Bounds().Dx() > f.Bounds().Dy() {
-		return landscapeTurn(), true
-	}
-	return 0, true
+	return turnFor(landscape(c.Frame())), true
 }
 
 // touchScreen: the board is botfingers' Bluetooth touch screen, which also takes multi-finger `touch` gestures.
@@ -60,12 +57,27 @@ func landscapeTurn() int {
 // landscapeFound: the turn `orient` found (0: none), kept in the data folder's ipad-landscape across restarts.
 var landscapeFound atomic.Int32
 
+// portraitFound: 0, or 2 for an upright iPad that is upside down; kept in ipad-portrait.
+var portraitFound atomic.Int32
+
 func loadLandscape(dir string) {
 	if b, err := os.ReadFile(filepath.Join(dir, "ipad-landscape")); err == nil {
 		if t, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && (t == 1 || t == 3) {
 			landscapeFound.Store(int32(t))
 		}
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, "ipad-portrait")); err == nil && strings.TrimSpace(string(b)) == "2" {
+		portraitFound.Store(2)
+	}
+}
+
+// saveTurn keeps any of the four (session.go, orientations).
+func saveTurn(dir string, t int) error {
+	if t%2 == 1 {
+		return saveLandscape(dir, t)
+	}
+	portraitFound.Store(int32(t))
+	return os.WriteFile(filepath.Join(dir, "ipad-portrait"), []byte(strconv.Itoa(t)+"\n"), 0o644)
 }
 
 func saveLandscape(dir string, t int) error {

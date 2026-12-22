@@ -44,6 +44,8 @@ type Request struct {
 	Deg     float64 `json:"deg,omitempty"`     // rotate: degrees, clockwise
 	Hold    int     `json:"hold_ms,omitempty"` // drag: a long press first (ms), to pick a thing up
 	Keep    bool    `json:"keep,omitempty"`    // drag: leave the finger down at the end (lift lets go)
+	Of      []int   `json:"of,omitempty"`      // width, height of the picture Pts are pixels of (session.go)
+	Shot    bool    `json:"shot,omitempty"`    // answer with a picture of the screen afterwards (session.go)
 }
 
 // Response is the CLI's JSON output, as mobilecli's: {"status":"ok","data":…} or {"status":"error","error":"…"}.
@@ -51,10 +53,12 @@ type Response struct {
 	Status string `json:"status"`
 	Data   any    `json:"data,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	err error
 }
 
 func ok(data any) Response    { return Response{Status: "ok", Data: data} }
-func fail(err error) Response { return Response{Status: "error", Error: err.Error()} }
+func fail(err error) Response { return Response{Status: "error", Error: err.Error(), err: err} }
 
 type Server struct {
 	Transport ble.Transport
@@ -170,6 +174,13 @@ func (s *Server) handle(nc net.Conn) {
 
 // Do runs one request.
 func (s *Server) Do(ctx context.Context, req Request) Response {
+	if ipad() { // botfingers (session.go)
+		return s.doIPad(ctx, req)
+	}
+	return s.do(ctx, req)
+}
+
+func (s *Server) do(ctx context.Context, req Request) Response {
 	switch req.Cmd {
 	case "version":
 		return ok(map[string]string{"version": s.Version})

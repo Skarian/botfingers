@@ -21,8 +21,8 @@ import (
 //
 //	uxplay -vs "jpegenc quality=80 ! multifilesink location=DIR/%06d.jpg max-files=60"
 //
-// ESP32AGENT_UXPLAY_DIR names DIR. Every frame that differs from the one before is also kept full size in the config
-// dir's frames/<yyyyMMdd-HH>/<unix ms>.jpg, the oldest hours going once they pass ESP32AGENT_KEEP_MB (default 2048).
+// ESP32AGENT_UXPLAY_DIR names DIR. Frames round the agent's actions are also kept full size in the config dir's
+// frames/<yyyyMMdd-HH>/<unix ms>.jpg (clips.go), the oldest hours going once they pass ESP32AGENT_KEEP_MB (default 2048).
 
 func uxplay() bool { return os.Getenv("ESP32AGENT_SCREEN") == "uxplay" }
 
@@ -44,10 +44,11 @@ func (c *Conn) watchUxPlay(configDir string) {
 		return
 	}
 	k := keeper{dir: filepath.Join(configDir, "frames"), max: 2048 << 20}
-	traceTo(k.dir)
 	if mb, err := strconv.Atoi(os.Getenv("ESP32AGENT_KEEP_MB")); err == nil {
 		k.max = int64(mb) << 20
 	}
+	traceTo(k.dir)
+	rec.to(k)
 	var last string
 	var mod time.Time
 	var sum uint64
@@ -72,7 +73,7 @@ func (c *Conn) watchUxPlay(configDir string) {
 			rgba := image.NewRGBA(dec.Bounds()) // hashImage and the pointer's vision work on RGBA
 			draw.Draw(rgba, rgba.Bounds(), dec, dec.Bounds().Min, draw.Src)
 			img, sum = rgba, s
-			k.save(data, now)
+			rec.add(data, now, lookAt(rgba)) // round an action (clips.go)
 		}
 		last, mod = name, at
 		c.setFrame(img, now)

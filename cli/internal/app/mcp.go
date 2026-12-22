@@ -111,6 +111,10 @@ func (a *App) handleRPC(m rpcMsg) *rpcMsg {
 	if m.ID == nil { // a notification
 		return nil
 	}
+	instructions := "Drives a real iPhone through an ESP32 Agent board. Loop: screenshot, decide, one action, screenshot again."
+	if ServerName == "botfingers" { // mcp_ipad.go
+		instructions = ipadInstructions
+	}
 	resp := &rpcMsg{JSONRPC: "2.0", ID: m.ID}
 	switch m.Method {
 	case "initialize":
@@ -123,11 +127,15 @@ func (a *App) handleRPC(m rpcMsg) *rpcMsg {
 		}
 		resp.Result = raw(map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
 			"serverInfo":   map[string]string{"name": ServerName, "version": Version},
-			"instructions": "Drives a real iPhone through an ESP32 Agent board. Loop: screenshot, decide, one action, screenshot again."})
+			"instructions": instructions})
 	case "ping":
 		resp.Result = raw(map[string]any{})
 	case "tools/list":
-		resp.Result = raw(map[string]any{"tools": append(append([]tool{}, tools...), localTools...)})
+		list := tools
+		if ServerName == "botfingers" {
+			list = ipadTools
+		}
+		resp.Result = raw(map[string]any{"tools": append(append([]tool{}, list...), localTools...)})
 	case "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
@@ -156,6 +164,9 @@ func textResult(s string, isErr bool) map[string]any {
 func (a *App) callTool(name string, args map[string]any) map[string]any {
 	if r, ok := a.callLocal(name, args); ok {
 		return r
+	}
+	if ServerName == "botfingers" {
+		return a.callIPad(name, args)
 	}
 	f := func(k string) float64 { v, _ := args[k].(float64); return v }
 	s := func(k string) string { v, _ := args[k].(string); return v }

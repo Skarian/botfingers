@@ -1,0 +1,246 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/onehumanbeing/esp32-iphone-agent/cli/internal/daemon"
+)
+
+// botfingers' MCP tools (cmd/botfingers): an iPad with a touch screen, a session, and a picture with every action.
+// The daemon side is daemon/session.go, clips.go and problem.go.
+
+const ipadInstructions = "Drives a real iPad. Call start_session first: it checks the connections, finds which way round the iPad is and returns the screen. " +
+	"Then loop: look at the last picture, do one action, look at the picture it returns (no separate screenshot needed). " +
+	"Coordinates are always pixels of the last full picture, x from its left and y from its top. " +
+	"Every action has a number (#12); get_recording shows how it played out. " +
+	"An error says what happened, then NEXT: what you or the user must do, then DETAILS for a bug report. Follow NEXT; don't just repeat the call."
+
+var (
+	fingersProp = map[string]any{"type": "integer", "description": "2 (default), 4 or 5"}
+
+	ipadTools = []tool{
+		{"start_session", "Call this first, and again whenever an error or hint says so. Checks the board, the iPad's Bluetooth, mirroring and touch, and says exactly what the user must fix if one fails. It finds the orientation itself by going to the Home Screen and swiping Search open and closed. To stay in the app that is open, pass the orientation if you are sure of it (touch is then not tested). Returns the screen.", schema(nil,
+			map[string]any{"orientation": orientationProp("default auto: test it", "auto")})},
+		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call start_session.", schema([]string{"orientation"},
+			map[string]any{"orientation": orientationProp("")})},
+		{"screenshot", "The screen now. Every action returns one already; use this when something was still loading.", schema(nil, map[string]any{})},
+		{"zoom", "Part of the screen in full detail, to read small text. Its pixels are not coordinates: keep using those of the last full picture.", schema([]string{"x1", "y1", "x2", "y2"},
+			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp})},
+		{"tap", "Tap at x, y.", schema([]string{"x", "y"}, map[string]any{"x": numProp, "y": numProp,
+			"count": map[string]any{"type": "integer", "description": "2 is a double tap (default 1)"}})},
+		{"longpress", "Press and hold at x, y.", schema([]string{"x", "y"}, map[string]any{"x": numProp, "y": numProp,
+			"duration_ms": map[string]any{"type": "integer", "description": "default 1000"}})},
+		{"swipe", "Swipe from x1, y1 to x2, y2 to scroll: the content moves with the finger and stops where it stops. Start away from the screen edges. flick lets go while moving, so the content flies on: for big jumps and system gestures.", schema([]string{"x1", "y1", "x2", "y2"},
+			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp,
+				"flick":   map[string]any{"type": "boolean", "description": "let go while still moving (default false)"},
+				"fingers": map[string]any{"type": "integer", "description": "default 1; 2 pans or tilts a map, 4 or 5 switch apps; not 3"}})},
+		{"scroll_capture", "Read a long screen: swipes about half a screen at a time and returns every picture, until the end or max_swipes. Better than single swipes for reading.", schema(nil,
+			map[string]any{"direction": map[string]any{"type": "string", "enum": []string{"down", "up"}, "description": "down: toward the end (default)"},
+				"max_swipes": map[string]any{"type": "integer", "description": "default 5, at most 20"}})},
+		{"drag", "One finger down at the first point, along the path without a break, then up: sliders, scrubbing, drawing. With hold_ms about 800 it picks a thing up first (icons, list rows, text, files).", schema([]string{"path"},
+			map[string]any{"path": map[string]any{"type": "array", "items": numProp, "description": "x1, y1, x2, y2, ...: two points or more"},
+				"hold_ms":     map[string]any{"type": "integer", "description": "hold still this long before moving (default 0)"},
+				"duration_ms": map[string]any{"type": "integer", "description": "how long the move takes (default by its length)"},
+				"keep_down":   map[string]any{"type": "boolean", "description": "leave the finger down at the end, to see where the thing would land. Then drag again (path: only the next points) or lift. It lets go by itself after 55 s; any other action lifts it first"}})},
+		{"lift", "Let go of what a drag with keep_down holds.", schema(nil, map[string]any{})},
+		{"pinch", "Pinch round x, y: scale above 1 zooms in, below 1 out.", schema([]string{"x", "y", "scale"},
+			map[string]any{"x": numProp, "y": numProp, "scale": numProp, "fingers": fingersProp,
+				"duration_ms": map[string]any{"type": "integer", "description": "default 400"}})},
+		{"rotate", "Turn two fingers round x, y, clockwise by degrees (negative: the other way).", schema([]string{"x", "y", "degrees"},
+			map[string]any{"x": numProp, "y": numProp, "degrees": numProp, "fingers": fingersProp,
+				"duration_ms": map[string]any{"type": "integer", "description": "default 600"}})},
+		{"type_text", "Type into the focused field (tap it first). ASCII only.",
+			schema([]string{"text"}, map[string]any{"text": map[string]any{"type": "string"}})},
+		{"press_key", "Press a key or combination: enter, esc, tab, backspace, space, up, down, left, right, cmd+a, shift+tab ...",
+			schema([]string{"key"}, map[string]any{"key": map[string]any{"type": "string"}})},
+		{"press_home", "Go to the Home Screen.", schema(nil, map[string]any{})},
+		{"get_recording", "How an action played out: the screen is recorded from 0.5 s before each to 1 s after its picture. Lists every kept frame's file and time, and shows them as asked.", schema(nil,
+			map[string]any{"action": map[string]any{"type": "integer", "description": "the action's number (default the last)"},
+				"as":    map[string]any{"type": "string", "enum": []string{"sheet", "frame", "video"}, "description": "sheet: six frames in one picture (default); frame: the screen at at_ms, larger; video: makes an MP4 and returns its path"},
+				"at_ms": map[string]any{"type": "integer", "description": "with frame: ms after the action began"}})},
+		{"device_info", "The state of the board, the iPad's Bluetooth (hid), mirroring and orientation, for finding a fault.", schema(nil, map[string]any{})},
+	}
+)
+
+func orientationProp(note string, more ...string) map[string]any {
+	p := map[string]any{"type": "string", "enum": append(more, "portrait", "landscape", "portrait_reversed", "landscape_reversed")}
+	if note != "" {
+		p["description"] = note
+	}
+	return p
+}
+
+func (a *App) callIPad(name string, args map[string]any) map[string]any {
+	f := func(k string) float64 { v, _ := args[k].(float64); return v }
+	s := func(k string) string { v, _ := args[k].(string); return v }
+	req := daemon.Request{Device: s("device"), Shot: true}
+	if req.Device == "" {
+		req.Device = os.Getenv("ESP32AGENT_DEVICE")
+	}
+	pts := func(keys ...string) {
+		for _, k := range keys {
+			req.Pts = append(req.Pts, f(k))
+		}
+	}
+	var need []string
+	for _, t := range ipadTools {
+		if t.Name == name {
+			need, _ = t.InputSchema["required"].([]string)
+		}
+	}
+	for _, k := range need { // a missing x would be a tap at the edge
+		if _, given := args[k]; !given {
+			return textResult(fmt.Sprintf("bad_request: %s needs %s. Nothing was sent.\nNEXT: Call it again with %s.", name, k, strings.Join(need, ", ")), true)
+		}
+	}
+	req.Ms, req.Count, req.Fingers = int(f("duration_ms")), int(f("count")), int(f("fingers"))
+	switch name {
+	case "start_session":
+		req.Cmd, req.Text = "start", s("orientation")
+	case "set_orientation":
+		req.Cmd, req.Text = "orientation", s("orientation")
+	case "screenshot", "lift":
+		req.Cmd = name
+	case "tap", "longpress":
+		req.Cmd = name
+		pts("x", "y")
+	case "zoom":
+		req.Cmd = name
+		pts("x1", "y1", "x2", "y2")
+	case "swipe":
+		req.Cmd, req.Flick = name, args["flick"] == true
+		pts("x1", "y1", "x2", "y2")
+	case "pinch", "rotate":
+		req.Cmd, req.Scale, req.Deg = name, f("scale"), f("degrees")
+		pts("x", "y")
+	case "drag":
+		path, _ := args["path"].([]any)
+		for _, v := range path {
+			n, _ := v.(float64)
+			req.Pts = append(req.Pts, n)
+		}
+		req.Cmd, req.Hold, req.Keep = name, int(f("hold_ms")), args["keep_down"] == true
+	case "scroll_capture":
+		req.Cmd, req.Text, req.Count, req.MaxSize = "scrollcapture", s("direction"), int(f("max_swipes")), 1024
+	case "type_text":
+		req.Cmd, req.Text = "text", s("text")
+	case "press_key":
+		req.Cmd, req.Text = "keys", s("key")
+	case "press_home":
+		req.Cmd, req.Text = "button", "HOME"
+	case "get_recording":
+		req.Cmd, req.Count, req.Text, req.Ms = "recording", int(f("action")), s("as"), int(f("at_ms"))
+	case "device_info":
+		req.Cmd = "info"
+	default:
+		return textResult("unknown tool "+name, true)
+	}
+	if of := a.pic.Load(); of != nil {
+		req.Of = *of
+	}
+	line, err := a.Client.Call(req)
+	if err != nil {
+		return textResult("daemon_failed: botfingers' background process on this computer can't be reached.\n"+
+			"NEXT: Run `botfingers daemon stop` and try again once. If it comes back, stop and give the user this message.\nDETAILS: "+err.Error()+
+			" | log "+a.Dir+"/daemon.log", true)
+	}
+	var r struct {
+		daemon.Response
+		Raw json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(line, &r); err != nil {
+		return textResult("daemon_failed: an answer that can't be read.\nNEXT: Take a screenshot before trying again.\nDETAILS: "+err.Error(), true)
+	}
+	if r.Status != "ok" {
+		return textResult(r.Error, true)
+	}
+	if name == "device_info" {
+		return textResult(string(r.Raw), false)
+	}
+	return a.ipadResult(name, r.Raw)
+}
+
+// ipadResult: pictures first, then one text that says what they are.
+func (a *App) ipadResult(name string, raw json.RawMessage) map[string]any {
+	var d struct {
+		Message, Picture, Strip, Hint, Orientation, Video string
+		PictureError                                      string `json:"picture_error"`
+		Action                                            json.RawMessage
+		Changed                                           *bool
+		Held                                              bool
+		Images                                            []string
+		Width, Height                                     int
+		Frames                                            json.RawMessage // a scroll capture's are only paths
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return textResult("daemon_failed: an answer that can't be read.\nNEXT: Take a screenshot before trying again.\nDETAILS: "+err.Error(), true)
+	}
+	var content []map[string]any
+	show := func(data string) {
+		if data != "" {
+			content = append(content, map[string]any{"type": "image", "data": data, "mimeType": "image/jpeg"})
+		}
+	}
+	var say []string
+	add := func(format string, v ...any) { say = append(say, fmt.Sprintf(format, v...)) }
+	switch name {
+	case "zoom":
+		show(d.Picture)
+		add("Detail only: coordinates are still those of the last full picture.")
+	case "get_recording":
+		show(d.Picture)
+		add("action %s", d.Action)
+		if d.Video != "" {
+			add("video: %s", d.Video)
+		}
+		var fs []struct {
+			Path string
+			At   int64 `json:"at_ms"`
+		}
+		json.Unmarshal(d.Frames, &fs)
+		var list []string
+		step := (len(fs) + 39) / 40 // no more than 40 named
+		for i := 0; i < len(fs); i += step {
+			list = append(list, fmt.Sprintf("%d %s", fs[i].At, filepath.Base(fs[i].Path)))
+		}
+		if len(fs) > 0 {
+			add("%d frames in %s; ms after the action began, and file: %s", len(fs), filepath.Dir(fs[0].Path), strings.Join(list, ", "))
+		}
+	default:
+		for _, im := range d.Images {
+			show(im)
+		}
+		show(d.Strip)
+		if len(d.Images) == 0 { // a scroll capture's last picture is the screen now
+			show(d.Picture)
+		}
+		if len(d.Action) > 0 {
+			line := fmt.Sprintf("#%s %s", d.Action, name)
+			if d.Message != "" && (name == "start_session" || name == "scroll_capture" || d.Held) {
+				line += ": " + d.Message
+			}
+			if d.Changed != nil && !*d.Changed {
+				line += "; no visible change"
+			}
+			add("%s", line)
+		}
+		if d.Hint != "" {
+			add("%s", d.Hint)
+		}
+		if d.Strip != "" {
+			add("First picture: the screen during the gesture (no coordinates). Last picture: the screen now.")
+		}
+		if d.Picture != "" {
+			a.pic.Store(&[]int{d.Width, d.Height})
+			add("screen %dx%d, %s", d.Width, d.Height, d.Orientation)
+		}
+		if d.PictureError != "" {
+			add("The action was sent, but there is no picture after it.\n%s", d.PictureError)
+		}
+	}
+	return map[string]any{"content": append(content, map[string]any{"type": "text", "text": strings.Join(say, "\n")}), "isError": false}
+}

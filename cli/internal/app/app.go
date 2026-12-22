@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/onehumanbeing/esp32-iphone-agent/cli/internal/ble"
@@ -89,6 +90,8 @@ type App struct {
 	Err    io.Writer
 	Client *daemon.Client
 	Dir    string
+
+	pic atomic.Pointer[[]int] // botfingers: width, height of the last picture the agent got (mcp_ipad.go)
 }
 
 func Main(args []string) int {

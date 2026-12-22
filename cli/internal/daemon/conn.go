@@ -82,6 +82,12 @@ type Conn struct {
 	shareWhy  string     // why the last one ended, as the app said
 	shareMode string     // the phone's pointer as the app last said: "abs" (pen) or "mouse"
 	shareDial sync.Mutex // one dial at a time
+
+	// botfingers
+	pad  padState // the iPad's session (session.go)
+	seen look     // the screen when it last clearly changed (look.go)
+	// when the last action began: what changed since is its doing
+	actBegan time.Time
 }
 
 // KeyGap separates key and type commands: sent back to back, iOS dropped a backspace (2026-10-21).
@@ -450,11 +456,22 @@ func (c *Conn) onFrame(f video.Frame) {
 // setFrame shows a new picture, captured then (local clock): decoded AirPlay video, or the Android app's frames.
 func (c *Conn) setFrame(img image.Image, captured time.Time) {
 	now := time.Now()
-	hash := hashImage(img)
+	var hash uint64
+	var l look
+	if ipad() { // botfingers: a clock's hand is no change
+		l = lookAt(img)
+	} else {
+		hash = hashImage(img)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.updated, c.captured = now, captured
-	if hash != c.frameHash || c.frame == nil {
+	switch {
+	case l != nil:
+		if c.seen == nil || c.seen.diff(l) > lookMoving {
+			c.seen, c.changed = l, now
+		}
+	case hash != c.frameHash || c.frame == nil:
 		c.changed = now
 	}
 	c.frame, c.frameHash = img, hash

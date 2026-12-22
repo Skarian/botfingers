@@ -80,6 +80,7 @@ func (s *Server) scrollCapture(ctx context.Context, c *Conn, req Request) Respon
 	}
 	p, end := c.pointer(s.Dir), false
 	for range n {
+		c.began()
 		err := p.Swipe(ctx, x, y1, x, y2, true)
 		c.acted()
 		if err != nil {

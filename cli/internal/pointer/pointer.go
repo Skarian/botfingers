@@ -804,6 +804,10 @@ func (p *Pointer) GoHome(ctx context.Context) error {
 	if p.Android != nil && p.Android() {
 		return p.Key(ctx, AndroidHome)
 	}
+	if p.touchOn() { // botfingers: the iPad takes the Home key. On the Home Screen already it changes nothing, and the
+		// flick below, with the iPad the other way round, pulled Notification Center down (2026-12-21)
+		return p.send(ctx, "homescreen")
+	}
 	// Over Bluetooth the board refuses the Home key and iOS ignores Cmd+H (iPhone 15, 2026-12-06): waiting out Cmd+H
 	// only added ~5 s, so after a refused Home key it goes straight to the flick, and flicks once more if the first
 	// one left the screen as it was (the app does the same over Bluetooth).
