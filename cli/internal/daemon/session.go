@@ -282,7 +282,21 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 		return explained(s.script(ctx, c, req))
 	case "screenshot":
 		if req.Shot {
-			return explained(s.picture(ctx, c, map[string]any{}))
+			c.mu.Lock()
+			last, told := c.shown, c.toldSame
+			c.mu.Unlock()
+			r := s.picture(ctx, c, map[string]any{})
+			// Agents ask again for the picture they just got. Asked twice, they get it: they may have lost it.
+			out, _ := r.Data.(map[string]any)
+			same := r.err == nil && len(req.Of) == 2 && !told && out["moving"] == nil && sameScreen(last, c.Frame())
+			c.mu.Lock()
+			c.toldSame = same
+			c.mu.Unlock()
+			if same {
+				delete(out, "picture")
+				out["same"] = true
+			}
+			return explained(r)
 		}
 		fallthrough
 	default:
@@ -318,7 +332,7 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 			if shot := s.picture(ctx, c, out); shot.err != nil {
 				out["picture_error"] = s.explainFor(shot.err, c, req.Cmd).Error()
 			} else if before != nil && req.Cmd != "start" {
-				did := lookAt(before).diff(lookAt(c.Frame())) > lookChanged
+				did := didChange(before, c.Frame(), req)
 				a.Changed, out["changed"] = &did, did
 				if touch && req.Cmd != "lift" {
 					if hint := missHint(c.missed(did), req.Cmd); hint != "" {
@@ -368,7 +382,7 @@ func (s *Server) ready(ctx context.Context, c *Conn, req *Request, touch bool) (
 
 func (c *Conn) began() {
 	c.mu.Lock()
-	c.actBegan, c.typing = time.Now(), 0
+	c.actBegan, c.typing, c.toldSame = time.Now(), 0, false
 	c.mu.Unlock()
 }
 

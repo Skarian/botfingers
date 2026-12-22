@@ -87,3 +87,58 @@ func (a look) diff(b look) int {
 	}
 	return n
 }
+
+func brightness(img image.Image, x, y int) int {
+	if rgba, ok := img.(*image.RGBA); ok {
+		c := rgba.RGBAAt(x, y)
+		return (int(c.R)*3 + int(c.G)*6 + int(c.B)) / 10
+	}
+	c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+	return (int(c.R)*3 + int(c.G)*6 + int(c.B)) / 10
+}
+
+// changedAt: whether something changed right under a finger at x, y. A look is too coarse for a ticked box. On 28 taps
+// that a look had called dead (2026-12-21), real changes were 4.7 % of these pixels and more, all else 1.7 % at most.
+func changedAt(a, b image.Image, x, y float64) bool {
+	if a == nil || b == nil || a.Bounds() != b.Bounds() {
+		return false
+	}
+	reach := max(a.Bounds().Dx(), a.Bounds().Dy()) / 64
+	r := image.Rect(int(x)-reach, int(y)-reach, int(x)+reach, int(y)+reach).Intersect(a.Bounds())
+	n := 0
+	for py := r.Min.Y; py < r.Max.Y; py++ {
+		for px := r.Min.X; px < r.Max.X; px++ {
+			if d := brightness(a, px, py) - brightness(b, px, py); d > 12 || d < -12 {
+				n++
+			}
+		}
+	}
+	return n*100 > 3*r.Dx()*r.Dy()
+}
+
+// didChange: whether a touch, or any other action, did something one can see.
+func didChange(before, after image.Image, req Request) bool {
+	return lookAt(before).diff(lookAt(after)) > lookChanged ||
+		(req.Cmd == "tap" || req.Cmd == "longpress") && len(req.Pts) == 2 && changedAt(before, after, req.Pts[0], req.Pts[1])
+}
+
+// sameScreen: not even a small mark differs.
+func sameScreen(a, b image.Image) bool {
+	if a == nil || b == nil || a.Bounds() != b.Bounds() {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	n := 0
+	for y := a.Bounds().Min.Y; y < a.Bounds().Max.Y; y += 4 {
+		for x := a.Bounds().Min.X; x < a.Bounds().Max.X; x += 4 {
+			if d := brightness(a, x, y) - brightness(b, x, y); d > 12 || d < -12 {
+				if n++; n > 4 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}

@@ -17,7 +17,7 @@ import (
 // The daemon side is daemon/session.go, clips.go and problem.go.
 
 const ipadInstructions = "Drives a real iPad. Call start_session first: it checks the connections, finds which way round the iPad is and returns the screen. " +
-	"Then loop: look at the last picture, act, look at the picture that comes back (no separate screenshot needed). When you can foresee several steps, do them in one run_script. " +
+	"Then loop: look at the last picture, act, look at the picture that comes back. It is taken once the screen is at rest, so go straight on from it: no waiting, no screenshot in between. When you can foresee two steps or more, do them in one run_script. " +
 	"Coordinates are always pixels of the last full picture, x from its left and y from its top. " +
 	"Every action has a number (#12); get_recording shows how it played out. " +
 	"An error says what happened, then NEXT: what you or the user must do, then DETAILS for a bug report. Follow NEXT; don't just repeat the call."
@@ -30,7 +30,7 @@ var (
 			map[string]any{"orientation": orientationProp("default auto: test it", "auto")})},
 		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call start_session.", schema([]string{"orientation"},
 			map[string]any{"orientation": orientationProp("")})},
-		{"screenshot", "The screen now. Every action returns one already; use this when something was still loading.", schema(nil, map[string]any{})},
+		{"screenshot", "The screen now, if it changed since your last picture. Every action returns a picture already, taken once the screen was at rest; use this only when something was still loading in it.", schema(nil, map[string]any{})},
 		{"zoom", "Part of your last full picture in full detail, to read small text (not the screen now: take a screenshot for that). Its pixels are not coordinates: keep using those of the full picture.", schema([]string{"x1", "y1", "x2", "y2"},
 			map[string]any{"x1": numProp, "y1": numProp, "x2": numProp, "y2": numProp})},
 		{"tap", "Tap at x, y.", schema([]string{"x", "y"}, map[string]any{"x": numProp, "y": numProp,
@@ -63,10 +63,10 @@ var (
 		{"press_home", "Go to the Home Screen. If the app was opened from the App Library it goes back there; press again for the Home Screen.", schema(nil, map[string]any{})},
 		{"run_script", "Do several steps in one call: much faster than one tool call for each. Use it whenever you can foresee the next steps from the last picture: tap a field, type, press Enter; fill in a form; work a list. " +
 			"The script is plain JavaScript with these functions, which wait by themselves until the screen is at rest (no await): " +
-			"tap(x, y), longpress(x, y), swipe(x1, y1, x2, y2), drag([x1, y1, x2, y2, ...]), type(text), key(name), home(), wait(ms), changed() (did the last step change the screen), picture() (adds a picture of the screen now, at most 6). " +
-			"The last argument may be options as in the tools of those names: count, fingers, flick, duration_ms, hold_ms; and wait_ms: go on after just that long, without looking whether the step did anything. " +
+			"tap(x, y, {count}), longpress(x, y, {duration_ms}), swipe(x1, y1, x2, y2, {flick, fingers}), drag([x1, y1, x2, y2, ...], {hold_ms, duration_ms}), type(text), key(name), home(), changed() (did the last step change the screen), picture() (adds a picture from the middle of the script), wait(ms) (seldom needed: only for something slow, such as a page loading). " +
+			"The options in braces are as in the tools of those names; each also takes wait_ms: go on after just that long, without looking whether the step did anything. " +
 			"Coordinates are pixels of your last full picture, so only tap what you know the place of. A script can't see: end it where you need to look. It stops by itself when a tap or longpress changes nothing. " +
-			"Returns one picture of the screen at the end. Example: tap(510, 47); type('example.com'); key('enter');",
+			"Returns a picture of the screen at the end by itself. Not for waiting or looking alone. Example, filling in a form: tap(300, 210); type('Ann'); tap(300, 260); type('Leeds'); tap(120, 340); tap(520, 600);",
 			schema(nil, map[string]any{"script": map[string]any{"type": "string", "description": "the JavaScript"},
 				"file": map[string]any{"type": "string", "description": "instead of script: the full path of a saved script (.js), such as a project's playbook"},
 				"args": map[string]any{"type": "object", "description": "what the script sees as args"}})},
@@ -257,6 +257,7 @@ func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[strin
 		Ms                                                      int64
 		Actions                                                 []int
 		Stopped, Value                                          string
+		Same                                                    bool
 		Frames                                                  json.RawMessage // a scroll capture's are only paths
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -329,6 +330,9 @@ func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[strin
 				line += "; no visible change"
 			}
 			add("%s", line)
+		}
+		if d.Same {
+			add("Nothing has changed since your last picture, so it is not sent again: go on from that one. (If you no longer have it, ask once more.)")
 		}
 		if d.Moving {
 			add("STILL CHANGING when this picture was taken (loading, or a video or animation). Unless that is expected, take a screenshot before you act on it.")

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +27,8 @@ const (
 // quietKeys change little on the screen: the next step need not wait for it.
 var quietKeys = map[string]bool{"tab": true, "shift+tab": true, "backspace": true, "space": true, "left": true, "right": true, "up": true, "down": true, "cmd+a": true}
 
+var doesSomething = regexp.MustCompile(`\b(tap|longpress|swipe|drag|type|key|home)\b`)
+
 type scriptRun struct {
 	ready func(context.Context, *Conn, *Request, bool) error
 	do    func(context.Context, Request) Response
@@ -40,7 +45,9 @@ type scriptRun struct {
 	watch              bool // wait for the screen to answer the last step, not for rest
 	changed            bool // the last step did something one can see
 	strict             string
-	before             look
+	acted              Request // the last step, in pixels of the screen
+	before             image.Image
+	pictured           bool // nothing was done since the last picture()
 	pictures, said     []string
 	failed             error
 }
@@ -85,11 +92,11 @@ func (r *scriptRun) settle() error {
 		if err := sleepCtx(r.ctx, r.rest); err != nil {
 			return err
 		}
-		r.changed = before.diff(lookAt(r.c.Frame())) > lookChanged
+		r.changed = didChange(before, r.c.Frame(), r.acted)
 		return nil
 	}
 	r.c.settledIPad(r.ctx)
-	r.changed = before.diff(lookAt(r.c.Frame())) > lookChanged
+	r.changed = didChange(before, r.c.Frame(), r.acted)
 	if !r.changed && strict != "" {
 		return &Problem{Code: "nothing_happened", What: strict + " changed nothing that one can see, so the script stopped before its next step.",
 			Next: "Look at the picture: is the target there, and can it be pressed? If a step may rightly change nothing (a field that has the focus already), give it wait_ms, such as tap(x, y, {wait_ms: 300}): it then waits just that long and goes on."}
@@ -117,7 +124,7 @@ func (r *scriptRun) step(req Request, o options, name string) {
 		r.stop(err)
 		return
 	}
-	r.before = lookAt(r.c.Frame())
+	r.before, r.acted, r.pictured = r.c.Frame(), req, false
 	r.c.began()
 	a := rec.begin(req.Cmd, "script "+args)
 	res := r.do(r.ctx, req)
@@ -152,7 +159,7 @@ func (r *scriptRun) bind(args map[string]any) {
 	vm := r.vm
 	bad := func(format string, v ...any) { panic(vm.NewTypeError(fmt.Sprintf(format, v...))) }
 	// n numbers, then perhaps options
-	numbers := func(call goja.FunctionCall, fn string, n int) ([]float64, options) {
+	numbers := func(call goja.FunctionCall, fn string, n int, known string) ([]float64, options) {
 		var o options
 		pts := make([]float64, n)
 		for i := range pts {
@@ -165,26 +172,26 @@ func (r *scriptRun) bind(args map[string]any) {
 			}
 			pts[i] = v
 		}
-		r.options(call.Argument(n), &o, bad)
+		r.options(call.Argument(n), &o, known, bad)
 		return pts, o
 	}
-	touch := func(cmd, fn string, n int) {
+	touch := func(cmd, fn string, n int, known string) {
 		vm.Set(fn, func(call goja.FunctionCall) goja.Value {
-			pts, o := numbers(call, fn, n)
+			pts, o := numbers(call, fn, n, known)
 			r.step(Request{Cmd: cmd, Pts: pts, Count: o.Count, Fingers: o.Fingers, Flick: o.Flick, Ms: ms(o.Duration_ms)}, o, fmt.Sprintf("%s(%g, %g)", fn, pts[0], pts[1]))
 			return goja.Undefined()
 		})
 	}
-	touch("tap", "tap", 2)
-	touch("longpress", "longpress", 2)
-	touch("swipe", "swipe", 4)
+	touch("tap", "tap", 2, "count")
+	touch("longpress", "longpress", 2, "duration_ms")
+	touch("swipe", "swipe", 4, "flick fingers")
 	vm.Set("drag", func(call goja.FunctionCall) goja.Value {
 		var pts []float64
 		if err := vm.ExportTo(call.Argument(0), &pts); err != nil || len(pts) < 4 || len(pts)%2 == 1 {
 			bad("drag needs a list of points: drag([x1, y1, x2, y2])")
 		}
 		var o options
-		r.options(call.Argument(1), &o, bad)
+		r.options(call.Argument(1), &o, "hold_ms duration_ms", bad)
 		r.step(Request{Cmd: "drag", Pts: pts, Hold: ms(o.Hold_ms), Ms: ms(o.Duration_ms)}, o, "drag")
 		return goja.Undefined()
 	})
@@ -195,7 +202,7 @@ func (r *scriptRun) bind(args map[string]any) {
 				bad("%s needs a text", fn)
 			}
 			var o options
-			r.options(call.Argument(1), &o, bad)
+			r.options(call.Argument(1), &o, "", bad)
 			r.step(Request{Cmd: cmd, Text: t}, o, fn)
 			return goja.Undefined()
 		})
@@ -230,23 +237,23 @@ func (r *scriptRun) bind(args map[string]any) {
 			r.stop(res.err)
 			return
 		}
-		r.pictures = append(r.pictures, out["picture"].(string))
+		r.pictures, r.pictured = append(r.pictures, out["picture"].(string)), true
 	})
 	vm.Set("args", args)
 }
 
-func (r *scriptRun) options(v goja.Value, o *options, bad func(string, ...any)) {
+func (r *scriptRun) options(v goja.Value, o *options, known string, bad func(string, ...any)) {
 	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
 		return
 	}
-	known := map[string]bool{"count": true, "fingers": true, "flick": true, "duration_ms": true, "hold_ms": true, "wait_ms": true}
+	names := append(strings.Fields(known), "wait_ms")
 	obj, isObject := v.(*goja.Object)
 	if !isObject {
 		bad("the last argument must be options such as {wait_ms: 300}, not %v", v)
 	}
 	for _, k := range obj.Keys() {
-		if !known[k] {
-			bad("there is no option %s", k)
+		if !slices.Contains(names, k) {
+			bad("there is no option %s here, only %s", k, strings.Join(names, ", "))
 		}
 	}
 	if err := r.vm.ExportTo(v, o); err != nil {
@@ -274,9 +281,16 @@ func (r *scriptRun) run(ctx context.Context, req Request, explain func(error) st
 	if err != nil {
 		return fail(&Problem{Code: "bad_script", What: "The script can't be read, so nothing was sent: " + err.Error(), Next: "Correct it. It is plain JavaScript: the functions wait by themselves, so no await."})
 	}
+	if !doesSomething.MatchString(req.Text) {
+		return fail(&Problem{Code: "bad_script", What: "This script only waits or looks. Nothing was sent.",
+			Next: "Go on from the picture you have: every action already waits until the screen is at rest before its picture. Only if something was still loading there, take a screenshot. Use run_script for two steps or more."})
+	}
 	value, err = r.vm.RunProgram(prog)
 	if err == nil && r.failed == nil {
 		r.failed = r.settle()
+	}
+	if r.pictured && len(r.pictures) > 0 {
+		r.pictures = r.pictures[:len(r.pictures)-1] // the one below shows the same
 	}
 	out := map[string]any{"steps": r.steps, "ms": time.Since(began).Milliseconds(), "images": r.pictures}
 	if r.steps > 0 {

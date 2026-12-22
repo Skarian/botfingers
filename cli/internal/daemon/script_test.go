@@ -63,10 +63,11 @@ func TestScript(t *testing.T) {
 		{"which can't be caught", "try { tap(900, 10); tap(1, 1) } catch (e) {}\ntap(20, 10)", "tap", "nothing_happened"},
 		{"an error of the board stops it", "type('broken'); type('b')", "text", "board lost"},
 		{"mistakes send nothing", "tap(10)", "", "tap needs 2 numbers"},
+		{"one that only waits", "wait(1000); picture()", "", "only waits"},
 		{"nor a word for a number", "tap('clamp', 0)", "", "tap needs 2 numbers"},
-		{"unknown options", "tap(10, 10, {wait: 5})", "", "no option wait"},
+		{"unknown options", "tap(10, 10, {wait: 5})", "", "no option wait here"},
 		{"what is no JavaScript", "tap(10, 10", "", "can't be read"},
-		{"nothing but the functions", "require('fs')", "", "require is not defined"},
+		{"nothing but the functions", "tap(1, 1, require('fs'))", "", "require is not defined"},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,8 +81,8 @@ func TestScript(t *testing.T) {
 }
 
 func TestScriptValues(t *testing.T) {
-	out, sent := runScript(t, "for (const n of args.names) type(n)\ntap(10, 10)\npicture()\nreturn changed()", map[string]any{"names": []any{"x", "y"}})
-	if cmds(sent) != "text text tap" || out["value"] != "true" || len(out["images"].([]string)) != 1 || out["steps"] != 3 {
+	out, sent := runScript(t, "for (const n of args.names) type(n)\ntap(10, 10)\npicture()\ntap(20, 10)\npicture()\nreturn changed()", map[string]any{"names": []any{"x", "y"}})
+	if cmds(sent) != "text text tap tap" || out["value"] != "true" || len(out["images"].([]string)) != 1 || out["steps"] != 4 {
 		t.Errorf("%v %v", cmds(sent), out)
 	}
 }
@@ -102,5 +103,20 @@ func TestScriptSaysWhereItStopped(t *testing.T) {
 		if out["line"] != line || strings.Contains(out["stopped"].(string), "internal/daemon") {
 			t.Errorf("%q: line %v, %v; want line %d", code, out["line"], out["stopped"], line)
 		}
+	}
+}
+
+func TestSmallChanges(t *testing.T) {
+	blank, tick := screen(1554, 1080), screen(1554, 1080, image.Rect(390, 290, 411, 311))
+	caret := screen(1554, 1080, image.Rect(410, 285, 412, 315))
+	at := func(x, y float64) Request { return Request{Cmd: "tap", Pts: []float64{x, y}} }
+	if !didChange(blank, tick, at(400, 300)) {
+		t.Error("a ticked box under the finger goes unnoticed")
+	}
+	if didChange(blank, tick, at(900, 300)) || didChange(blank, blank, at(400, 300)) || didChange(blank, caret, at(400, 300)) {
+		t.Error("a change elsewhere, or a blinking cursor, counts as the tap's")
+	}
+	if !sameScreen(blank, screen(1554, 1080)) || sameScreen(blank, tick) {
+		t.Error("sameScreen misses a ticked box, or sees one where none is")
 	}
 }
