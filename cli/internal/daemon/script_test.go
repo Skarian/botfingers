@@ -127,6 +127,11 @@ func TestTouchForAnOldPicture(t *testing.T) {
 	if err := c.stale(&Request{Cmd: "tap", Pts: []float64{100, 100}}); err != nil {
 		t.Error("held back where nothing changed:", err)
 	}
+	c.restless = true
+	if err := c.stale(tap); err != nil {
+		t.Error("held back on a screen that was moving already:", err)
+	}
+	c.restless = false
 	if err := c.stale(tap); err == nil {
 		t.Error("a tap on a dialog that has gone was let through")
 	}

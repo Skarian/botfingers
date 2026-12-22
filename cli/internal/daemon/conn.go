@@ -91,6 +91,7 @@ type Conn struct {
 	typing   time.Duration // how long the last action's letters take to come out
 	shown    image.Image   // the last picture an agent got, in full (zoom)
 	toldSame bool          // its last screenshot was answered with: nothing changed
+	restless bool          // the screen was still changing in that picture
 	acting   bool          // something was done since that picture
 	refused  bool          // its last touch was held back, for the screen had changed
 }

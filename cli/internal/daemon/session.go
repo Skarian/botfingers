@@ -387,7 +387,10 @@ func (s *Server) ready(ctx context.Context, c *Conn, req *Request, touch bool) (
 	return &p
 }
 
-// stale holds back a touch that was meant for what is no longer there. Only once: a video never stops changing.
+// stale holds back a touch that was meant for what is no longer there, if the picture it was meant for looked at rest.
+// On a screen that was moving already (a video, a game, icons that wiggle while the Home Screen is edited) a change says
+// nothing, and the agent was told: 72 of 73 touches held back in one session were those (2026-12-21). Only once: a video
+// may have started since.
 func (c *Conn) stale(req *Request) error {
 	if req.Cmd != "tap" && req.Cmd != "longpress" && req.Cmd != "drag" || len(req.Pts) < 2 {
 		return nil
@@ -395,7 +398,7 @@ func (c *Conn) stale(req *Request) error {
 	now := c.Frame()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.shown == nil || c.acting || c.refused || !movedOn(c.shown, now, req.Pts[0], req.Pts[1]) {
+	if c.shown == nil || c.restless || c.acting || c.refused || !movedOn(c.shown, now, req.Pts[0], req.Pts[1]) {
 		return nil
 	}
 	c.refused = true
@@ -446,13 +449,13 @@ func (s *Server) picture(ctx context.Context, c *Conn, out map[string]any) Respo
 	}
 	s.recordShot(img, r.Dx(), r.Dy())
 	c.mu.Lock()
-	c.shown, c.acting = img, false
+	c.shown, c.acting, c.restless = img, false, time.Since(c.changed) < answerQuiet
 	if c.pad.contentOnly(img) {
 		out["note"] = "CONTENT ONLY: this app shows the mirror just its content (such as an open photo), not the iPad's screen: its buttons are there but not in this picture. " +
 			"A touch lands at the same fraction of the iPad's screen as of this picture, so a button at the top right is still at the top right. " +
 			"get_recording of the action that opened this often shows the buttons."
 	}
-	if time.Since(c.changed) < answerQuiet {
+	if c.restless {
 		out["moving"] = true
 	}
 	c.mu.Unlock()
