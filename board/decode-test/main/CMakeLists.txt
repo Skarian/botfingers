@@ -1,5 +1,0 @@
-idf_component_register(SRCS "main.c" INCLUDE_DIRS "." PRIV_REQUIRES video esp_timer esp_psram esp_rom)
-if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    configure_file("$ENV{CLIP}" "${CMAKE_CURRENT_BINARY_DIR}/clip.h264" COPYONLY)
-    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/clip.h264" BINARY)
-endif()
