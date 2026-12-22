@@ -20,7 +20,7 @@ CLIPS = {
 }
 
 def decode(clip, out):
-    exe = here / "target/release/examples/dec"
+    exe = here / "target/checked/examples/dec"
     return subprocess.run([exe, clip, out], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
 
 def check(name, clip, work):
@@ -37,7 +37,7 @@ def check(name, clip, work):
     print(f"{'WRONG' if wrong else 'ok':5} {name}: {len(pairs)} pictures, {refused} refused, wrong {wrong[:5]}; {said}")
     return not wrong
 
-subprocess.run(["cargo", "build", "-q", "--release", "--example", "dec"], cwd=here, check=True)
+subprocess.run(["cargo", "build", "-q", "--profile", "checked", "--example", "dec"], cwd=here, check=True)
 with tempfile.TemporaryDirectory() as t:
     work, good = pathlib.Path(t), True
     for clip in sys.argv[1:]:

@@ -127,10 +127,9 @@ pub fn block(b: &mut Bits, nc: i32, max: usize, mut put: impl FnMut(usize, i32))
     if total > max || ones > total {
         return None;
     }
-    let mut level = [0i32; 16];
     let signs = b.u(ones as u32);
-    for (i, l) in level.iter_mut().enumerate().take(ones) {
-        *l = 1 - 2 * ((signs >> (ones - 1 - i)) & 1) as i32;
+    for i in 0..ones {
+        b.level[i] = 1 - 2 * ((signs >> (ones - 1 - i)) & 1) as i32;
     }
     let mut suffix = (total > 10 && ones < 3) as u32;
     for i in ones..total {
@@ -152,7 +151,7 @@ pub fn block(b: &mut Bits, nc: i32, max: usize, mut put: impl FnMut(usize, i32))
             code += 2;
         }
         let size = (code as i32 + 2) >> 1;
-        level[i] = if code & 1 == 0 { size } else { -((code as i32 + 1) >> 1) };
+        b.level[i & 15] = if code & 1 == 0 { size } else { -((code as i32 + 1) >> 1) };
         if suffix == 0 {
             suffix = 1;
         }
@@ -171,8 +170,8 @@ pub fn block(b: &mut Bits, nc: i32, max: usize, mut put: impl FnMut(usize, i32))
         return None;
     }
     let mut at = zeros + total - 1;
-    for (i, &l) in level[..total].iter().enumerate() {
-        put(at, l);
+    for i in 0..total {
+        put(at, b.level[i & 15]);
         if i + 1 == total {
             break;
         }

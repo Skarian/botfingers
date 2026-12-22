@@ -1,0 +1,5 @@
+build/
+sdkconfig
+sdkconfig.old
+rust/target/
+rust/Cargo.lock

@@ -6,3 +6,9 @@ description = "Small H.264 decoder for screen mirroring on a microcontroller"
 
 [profile.release]
 debug = true
+
+# For check.py: as fast, but with all checks, also those the inner loops leave out.
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

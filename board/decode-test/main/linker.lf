@@ -1,0 +1,4 @@
+[mapping:decode]
+archive: libdecode.a
+entries:
+    * (noflash)

@@ -227,6 +227,8 @@ pub struct Maker<'a> {
 impl<'a> Maker<'a> {
     pub fn new(f: &'a mut Fast, from: Picture<'a>, to: &'a mut [u8], first: usize, s: Slice, slice: u8) -> Self {
         let wide = from.wide;
+        // Everything that reads and writes whole macroblocks without checks relies on this.
+        assert!(from.d.len() == wide * from.high * BLOCK && to.len() == from.d.len() && wide * from.high <= MAX_BLOCKS);
         Maker {
             f,
             from,
@@ -374,18 +376,18 @@ impl<'a> Maker<'a> {
         if self.f.stale[self.at] != 0 {
             self.f.stale[self.at] = 0;
             for i in (at..at + BLOCK).step_by(16) {
-                words::copy::<4>(self.to, i, self.from.d, i);
+                unsafe { words::copy::<4>(self.to, i, self.from.d, i) };
             }
         }
         let edges = self.edges(true);
         self.leave(true);
         if edges.any() {
             for y in 0..16 {
-                words::copy::<4>(&mut self.f.y.0, Y0 + y * S, self.to, at + y * 16);
+                unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S, self.to, at + y * 16) };
             }
             for y in 0..8 {
-                words::copy::<2>(&mut self.f.c.0, C0[0] + y * S, self.to, at + PLANE[1] + y * 8);
-                words::copy::<2>(&mut self.f.c.0, C0[1] + y * S, self.to, at + PLANE[2] + y * 8);
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S, self.to, at + PLANE[1] + y * 8) };
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S, self.to, at + PLANE[2] + y * 8) };
             }
             self.smooth(&edges);
             self.store();
@@ -408,11 +410,11 @@ impl<'a> Maker<'a> {
         self.f.stale[self.at] = 1;
         let at = self.at * BLOCK;
         for y in 0..16 {
-            words::copy::<4>(self.to, at + y * 16, &self.f.y.0, Y0 + y * S);
+            unsafe { words::copy::<4>(self.to, at + y * 16, &self.f.y.0, Y0 + y * S) };
         }
         for y in 0..8 {
-            words::copy::<2>(self.to, at + PLANE[1] + y * 8, &self.f.c.0, C0[0] + y * S);
-            words::copy::<2>(self.to, at + PLANE[2] + y * 8, &self.f.c.0, C0[1] + y * S);
+            unsafe { words::copy::<2>(self.to, at + PLANE[1] + y * 8, &self.f.c.0, C0[0] + y * S) };
+            unsafe { words::copy::<2>(self.to, at + PLANE[2] + y * 8, &self.f.c.0, C0[1] + y * S) };
         }
     }
 
@@ -442,12 +444,12 @@ impl<'a> Maker<'a> {
             let c = &self.count_c.0[i];
             (l.count_c[i], t.count_c[i]) = ([c[1], c[3]], [c[2], c[3]]);
         }
-        words::copy::<4>(&mut t.y, 0, &f.y.0, Y0 + 15 * S);
+        unsafe { words::copy::<4>(&mut t.y, 0, &f.y.0, Y0 + 15 * S) };
         for y in 0..16 {
             l.y[y] = f.y.0[Y0 + y * S + 15];
         }
         for i in 0..2 {
-            words::copy::<2>(&mut t.c[i], 0, &f.c.0, C0[i] + 7 * S);
+            unsafe { words::copy::<2>(&mut t.c[i], 0, &f.c.0, C0[i] + 7 * S) };
             for y in 0..8 {
                 l.c[i][y] = f.c.0[C0[i] + y * S + 7];
             }
@@ -503,11 +505,11 @@ impl<'a> Maker<'a> {
         if e.strength[0][0] != [0; 4] {
             let n = at - BLOCK;
             for y in 0..16 {
-                words::copy::<1>(&mut self.f.y.0, Y0 + y * S - 4, self.to, n + y * 16 + 12);
+                unsafe { words::copy::<1>(&mut self.f.y.0, Y0 + y * S - 4, self.to, n + y * 16 + 12) };
             }
             for y in 0..8 {
-                words::copy::<1>(&mut self.f.c.0, C0[0] + y * S - 4, self.to, n + PLANE[1] + y * 8 + 4);
-                words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, self.to, n + PLANE[2] + y * 8 + 4);
+                unsafe { words::copy::<1>(&mut self.f.c.0, C0[0] + y * S - 4, self.to, n + PLANE[1] + y * 8 + 4) };
+                unsafe { words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, self.to, n + PLANE[2] + y * 8 + 4) };
             }
         }
         self.smooth_way::<true>(&e.strength[0], e.qp[0]);
@@ -515,21 +517,21 @@ impl<'a> Maker<'a> {
             let n = at - BLOCK;
             self.f.stale[self.at - 1] = 1;
             for y in 0..16 {
-                words::copy::<1>(self.to, n + y * 16 + 12, &self.f.y.0, Y0 + y * S - 4);
+                unsafe { words::copy::<1>(self.to, n + y * 16 + 12, &self.f.y.0, Y0 + y * S - 4) };
             }
             for y in 0..8 {
-                words::copy::<1>(self.to, n + PLANE[1] + y * 8 + 4, &self.f.c.0, C0[0] + y * S - 4);
-                words::copy::<1>(self.to, n + PLANE[2] + y * 8 + 4, &self.f.c.0, C0[1] + y * S - 4);
+                unsafe { words::copy::<1>(self.to, n + PLANE[1] + y * 8 + 4, &self.f.c.0, C0[0] + y * S - 4) };
+                unsafe { words::copy::<1>(self.to, n + PLANE[2] + y * 8 + 4, &self.f.c.0, C0[1] + y * S - 4) };
             }
         }
         if e.strength[1][0] != [0; 4] {
             let n = at - self.wide * BLOCK;
             for y in 0..4 {
-                words::copy::<4>(&mut self.f.y.0, Y0 + y * S - 4 * S, self.to, n + (12 + y) * 16);
+                unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S - 4 * S, self.to, n + (12 + y) * 16) };
             }
             for y in 0..2 {
-                words::copy::<2>(&mut self.f.c.0, C0[0] + y * S - 2 * S, self.to, n + PLANE[1] + (6 + y) * 8);
-                words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, self.to, n + PLANE[2] + (6 + y) * 8);
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S - 2 * S, self.to, n + PLANE[1] + (6 + y) * 8) };
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, self.to, n + PLANE[2] + (6 + y) * 8) };
             }
         }
         self.smooth_way::<false>(&e.strength[1], e.qp[1]);
@@ -537,11 +539,11 @@ impl<'a> Maker<'a> {
             let n = at - self.wide * BLOCK;
             self.f.stale[self.at - self.wide] = 1;
             for y in 0..4 {
-                words::copy::<4>(self.to, n + (12 + y) * 16, &self.f.y.0, Y0 + y * S - 4 * S);
+                unsafe { words::copy::<4>(self.to, n + (12 + y) * 16, &self.f.y.0, Y0 + y * S - 4 * S) };
             }
             for y in 0..2 {
-                words::copy::<2>(self.to, n + PLANE[1] + (6 + y) * 8, &self.f.c.0, C0[0] + y * S - 2 * S);
-                words::copy::<2>(self.to, n + PLANE[2] + (6 + y) * 8, &self.f.c.0, C0[1] + y * S - 2 * S);
+                unsafe { words::copy::<2>(self.to, n + PLANE[1] + (6 + y) * 8, &self.f.c.0, C0[0] + y * S - 2 * S) };
+                unsafe { words::copy::<2>(self.to, n + PLANE[2] + (6 + y) * 8, &self.f.c.0, C0[1] + y * S - 2 * S) };
             }
         }
     }

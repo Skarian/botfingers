@@ -1,13 +1,19 @@
 //! Everything that makes pixels. A macroblock is built in a small buffer with a border: `S` bytes
 //! per row, the picture's neighbouring pixels in the rows above and the columns to the left.
 
-use crate::words;
+use crate::words::{self, get, put};
 
 pub const S: usize = 32;
 
 #[inline(always)]
 pub fn clip(v: i32) -> u8 {
     if v & !255 == 0 { v as u8 } else { (!v >> 31) as u8 }
+}
+
+/// Checks once that `h` rows of `w` pixels from `p` on are inside, for the loops that then do not.
+#[inline(always)]
+fn inside(b: &[u8], p: usize, w: usize, h: usize) {
+    assert!(p + (h - 1) * S + w <= b.len());
 }
 
 /// Adds a 4x4 block of coefficients to the pixels at `p` and clears it.
@@ -18,15 +24,23 @@ pub fn add4(c: &mut [i32; 16], b: &mut [u8], p: usize) {
         let (g, h) = ((r[1] >> 1) - r[3], r[1] + (r[3] >> 1));
         (r[0], r[1], r[2], r[3]) = (e + h, f + g, f - g, e - h);
     }
+    inside(b, p, 4, 4);
     for i in 0..4 {
         let (e, f) = (c[i] + c[i + 8], c[i] - c[i + 8]);
         let (g, h) = ((c[i + 4] >> 1) - c[i + 12], c[i + 4] + (c[i + 12] >> 1));
-        for (y, v) in [e + h, f + g, f - g, e - h].into_iter().enumerate() {
-            let o = &mut b[p + y * S + i];
-            *o = clip(*o as i32 + ((v + 32) >> 6));
-        }
+        plus(b, p + i, e + h);
+        plus(b, p + S + i, f + g);
+        plus(b, p + 2 * S + i, f - g);
+        plus(b, p + 3 * S + i, e - h);
     }
     *c = [0; 16];
+}
+
+/// Adds one result of a transform to a pixel that is known to be inside.
+#[inline(always)]
+fn plus(b: &mut [u8], at: usize, v: i32) {
+    // SAFETY: the callers checked it.
+    unsafe { put(b, at, clip(get(b, at) + ((v + 32) >> 6))) }
 }
 
 /// The same for a block that has only its first coefficient.
@@ -35,9 +49,10 @@ pub fn add_dc(dc: i32, b: &mut [u8], p: usize) {
     if d == 0 {
         return;
     }
+    inside(b, p, 4, 4);
     for y in 0..4 {
-        for o in &mut b[p + y * S..p + y * S + 4] {
-            *o = clip(*o as i32 + d);
+        for x in 0..4 {
+            plus(b, p + y * S + x, d << 6);
         }
     }
 }
@@ -62,19 +77,39 @@ pub fn add8(c: &mut [i32; 64], b: &mut [u8], p: usize) {
             r.copy_from_slice(&idct8([r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]));
         }
     }
+    inside(b, p, 8, 8);
     for x in 0..8 {
         let v = idct8([c[x], c[x + 8], c[x + 16], c[x + 24], c[x + 32], c[x + 40], c[x + 48], c[x + 56]]);
         for (y, v) in v.into_iter().enumerate() {
-            let o = &mut b[p + y * S + x];
-            *o = clip(*o as i32 + ((v + 32) >> 6));
+            plus(b, p + y * S + x, v);
         }
     }
     *c = [0; 64];
 }
 
+/// Fills a row of `w` pixels, a multiple of 4 from a word boundary on.
+#[inline(always)]
+fn row(b: &mut [u8], p: usize, w: usize, v: u8) {
+    let v = [v; 4];
+    for o in b[p..p + w].chunks_exact_mut(4) {
+        o.copy_from_slice(&v);
+    }
+}
 fn fill(b: &mut [u8], p: usize, w: usize, h: usize, v: u8) {
     for y in 0..h {
-        b[p + y * S..p + y * S + w].fill(v);
+        row(b, p + y * S, w, v);
+    }
+}
+fn down(b: &mut [u8], p: usize, n: usize) {
+    inside(b, p, n, n);
+    let above: &[u8] = &b[p - S..p - S + n];
+    let mut t = Area([0; S * 21]);
+    t.0[..n].copy_from_slice(above);
+    for y in 0..n {
+        for x in (0..n).step_by(4) {
+            // SAFETY: checked above; blocks begin on a word boundary.
+            unsafe { words::copy::<1>(b, p + y * S + x, &t.0, x) }
+        }
     }
 }
 
@@ -94,48 +129,54 @@ fn directional(b: &mut [u8], p: usize, n: usize, mode: u8, t: &[u8; 16], l: &[u8
     let e = |i: i32| e[(c + i) as usize]; // 0 corner, 1.. top, -1.. left
     let avg2 = |i: i32| ((e(i) + e(i + 1) + 1) >> 1) as u8;
     let avg3 = |i: i32| ((e(i - 1) + 2 * e(i) + e(i + 1) + 2) >> 2) as u8;
-    let last = 2 * n as i32;
-    for y in 0..n as i32 {
-        for x in 0..n as i32 {
-            let v = match mode {
-                0 => t[x as usize],
-                1 => l[y as usize],
-                3 => {
-                    if x + y == last - 2 {
-                        ((e(last - 1) + 3 * e(last) + 2) >> 2) as u8
-                    } else {
-                        avg3(x + y + 2)
-                    }
-                }
-                4 => avg3(x - y),
-                5 => match 2 * x - y {
-                    z if z >= 0 && z & 1 == 0 => avg2(x - (y >> 1)),
-                    z if z >= 0 => avg3(x - (y >> 1)),
-                    -1 => avg3(0),
-                    _ => avg3(2 * x + 1 - y),
-                },
-                6 => match 2 * y - x {
-                    z if z >= 0 && z & 1 == 0 => avg2(-(y - (x >> 1)) - 1),
-                    z if z >= 0 => avg3(-(y - (x >> 1))),
-                    -1 => avg3(0),
-                    _ => avg3(x - 1 - 2 * y),
-                },
-                7 if y & 1 == 0 => avg2(x + (y >> 1) + 1),
-                7 => avg3(x + (y >> 1) + 2),
-                _ => {
-                    let (z, end) = (x + 2 * y, 2 * n as i32 - 3);
-                    if z > end {
-                        l[n - 1]
-                    } else if z == end {
-                        ((l[n - 2] as i32 + 3 * l[n - 1] as i32 + 2) >> 2) as u8
-                    } else if z & 1 == 0 {
-                        avg2(-(y + (x >> 1)) - 2)
-                    } else {
-                        avg3(-(y + (x >> 1)) - 2)
-                    }
-                }
-            };
-            b[p + y as usize * S + x as usize] = v;
+    match mode {
+        0 => each(b, p, n, |x, _| t[x as usize]),
+        1 => each(b, p, n, |_, y| l[y as usize]),
+        3 => {
+            let last = 2 * c;
+            let mut v = [0; 16]; // the same along each diagonal
+            for (i, v) in v[..2 * n - 2].iter_mut().enumerate() {
+                *v = avg3(i as i32 + 2);
+            }
+            v[2 * n - 2] = ((e(last - 1) + 3 * e(last) + 2) >> 2) as u8;
+            each(b, p, n, |x, y| v[(x + y) as usize & 15]);
+        }
+        4 => {
+            let mut v = [0; 16];
+            for (i, v) in v[..2 * n - 1].iter_mut().enumerate() {
+                *v = avg3(i as i32 + 1 - c);
+            }
+            each(b, p, n, |x, y| v[(x - y + c - 1) as usize & 15]);
+        }
+        5 => each(b, p, n, |x, y| match 2 * x - y {
+            z if z >= 0 && z & 1 == 0 => avg2(x - (y >> 1)),
+            z if z >= 0 => avg3(x - (y >> 1)),
+            -1 => avg3(0),
+            _ => avg3(2 * x + 1 - y),
+        }),
+        6 => each(b, p, n, |x, y| match 2 * y - x {
+            z if z >= 0 && z & 1 == 0 => avg2(-(y - (x >> 1)) - 1),
+            z if z >= 0 => avg3(-(y - (x >> 1))),
+            -1 => avg3(0),
+            _ => avg3(x - 1 - 2 * y),
+        }),
+        7 => each(b, p, n, |x, y| if y & 1 == 0 { avg2(x + (y >> 1) + 1) } else { avg3(x + (y >> 1) + 2) }),
+        _ => each(b, p, n, |x, y| match x + 2 * y - (2 * c - 3) {
+            1.. => l[n - 1],
+            0 => ((l[n - 2] as i32 + 3 * l[n - 1] as i32 + 2) >> 2) as u8,
+            z if z & 1 != 0 => avg2(-(y + (x >> 1)) - 2),
+            _ => avg3(-(y + (x >> 1)) - 2),
+        }),
+    }
+}
+
+#[inline(always)]
+fn each(b: &mut [u8], p: usize, n: usize, f: impl Fn(i32, i32) -> u8) {
+    inside(b, p, n, n);
+    for y in 0..n {
+        for x in 0..n {
+            // SAFETY: just checked.
+            unsafe { put(b, p + y * S + x, f(x as i32, y as i32)) }
         }
     }
 }
@@ -167,9 +208,7 @@ pub fn intra4(b: &mut [u8], p: usize, mode: u8, top: bool, left: bool, corner: b
         return false;
     }
     if mode == 0 {
-        for y in 0..4 {
-            b.copy_within(p - S..p - S + 4, p + y * S);
-        }
+        down(b, p, 4);
         return true;
     }
     let (mut t, mut l) = ([0; 16], [0; 8]);
@@ -271,15 +310,11 @@ fn plane(b: &mut [u8], p: usize, n: usize) {
 /// Whole-block prediction of `n` = 16 (luma) or 8 (chroma) pixels; `kind` 0 vertical, 1 horizontal, 2 DC, 3 plane.
 pub fn intra_whole(b: &mut [u8], p: usize, n: usize, kind: u8, top: bool, left: bool, corner: bool) -> bool {
     match kind {
-        0 if top => {
-            for y in 0..n {
-                b.copy_within(p - S..p - S + n, p + y * S);
-            }
-        }
+        0 if top => down(b, p, n),
         1 if left => {
             for y in 0..n {
                 let v = b[p + y * S - 1];
-                b[p + y * S..p + y * S + n].fill(v);
+                row(b, p + y * S, n, v);
             }
         }
         2 if n == 16 => {
@@ -353,10 +388,13 @@ impl Picture<'_> {
             return p;
         }
         let odd = x as usize & 3;
+        inside(b, p, (odd + w).next_multiple_of(4), h);
+        assert!(self.d.len() == self.wide * self.high * BLOCK);
         for i in (0..odd + w).step_by(4) {
             let col = place(x as usize - odd + i);
             for (j, r) in rows[..h].iter().enumerate() {
-                words::copy::<1>(b, p + j * S + i, self.d, r + col);
+                // SAFETY: rows and columns are inside the picture, and so is b, as just checked.
+                unsafe { words::copy::<1>(b, p + j * S + i, self.d, r + col) }
             }
         }
         p + odd
@@ -369,43 +407,77 @@ fn tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
 }
 
 fn average(b: &mut [u8], p: usize, s: &[u8], ss: usize, w: usize, h: usize) {
+    inside(b, p, w, h);
+    assert!((h - 1) * ss + w <= s.len());
     for y in 0..h {
-        for (o, &v) in b[p + y * S..p + y * S + w].iter_mut().zip(&s[y * ss..y * ss + w]) {
-            *o = ((*o as u32 + v as u32 + 1) >> 1) as u8;
+        for x in 0..w {
+            // SAFETY: just checked.
+            unsafe { put(b, p + y * S + x, ((get(b, p + y * S + x) + get(s, y * ss + x) + 1) >> 1) as u8) }
         }
     }
 }
 /// Half-pixel to the right of `s`, which starts two pixels early.
 fn half_h(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
+    inside(s, 0, w + 5, h);
+    assert!(p + (h - 1) * bs + w <= b.len());
     for y in 0..h {
-        let r = &s[y * S..y * S + w + 5];
-        for (o, r) in b[p + y * bs..p + y * bs + w].iter_mut().zip(r.windows(6)) {
-            *o = clip((tap(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32, r[4] as i32, r[5] as i32) + 16) >> 5);
+        // SAFETY: just checked.
+        unsafe {
+            let px = |x| get(s, y * S + x);
+            let mut v = (px(0), px(1), px(2), px(3), px(4));
+            for x in 0..w {
+                let next = px(x + 5);
+                put(b, p + y * bs + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 16) >> 5));
+                v = (v.1, v.2, v.3, v.4, next);
+            }
         }
     }
 }
 /// Half-pixel below `s`, which starts two rows early.
 fn half_v(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
-    for y in 0..h {
-        let r: [&[u8]; 6] = core::array::from_fn(|i| &s[(y + i) * S..(y + i) * S + w]);
-        for (x, o) in b[p + y * bs..p + y * bs + w].iter_mut().enumerate() {
-            *o = clip((tap(r[0][x] as i32, r[1][x] as i32, r[2][x] as i32, r[3][x] as i32, r[4][x] as i32, r[5][x] as i32) + 16) >> 5);
+    inside(s, 0, w, h + 5);
+    assert!(p + (h - 1) * bs + w <= b.len());
+    for x in 0..w {
+        // SAFETY: just checked.
+        unsafe {
+            let px = |y| get(s, y * S + x);
+            let mut v = (px(0), px(1), px(2), px(3), px(4));
+            for y in 0..h {
+                let next = px(y + 5);
+                put(b, p + y * bs + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 16) >> 5));
+                v = (v.1, v.2, v.3, v.4, next);
+            }
         }
     }
 }
 /// Half-pixel both ways; `s` starts two early both ways.
 fn half_hv(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize) {
     let mut mid = [0i16; 16 * 21];
+    inside(s, 0, w + 5, h + 5);
+    inside(b, p, w, h);
+    assert!(w <= 16 && h <= 16);
     for y in 0..h + 5 {
-        let r = &s[y * S..y * S + w + 5];
-        for (o, r) in mid[y * 16..y * 16 + w].iter_mut().zip(r.windows(6)) {
-            *o = tap(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32, r[4] as i32, r[5] as i32) as i16;
+        // SAFETY: just checked.
+        unsafe {
+            let px = |x| get(s, y * S + x);
+            let mut v = (px(0), px(1), px(2), px(3), px(4));
+            for x in 0..w {
+                let next = px(x + 5);
+                *mid.get_unchecked_mut(y * 16 + x) = tap(v.0, v.1, v.2, v.3, v.4, next) as i16;
+                v = (v.1, v.2, v.3, v.4, next);
+            }
         }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let m = |i: usize| mid[(y + i) * 16 + x] as i32;
-            b[p + y * S + x] = clip((tap(m(0), m(1), m(2), m(3), m(4), m(5)) + 512) >> 10);
+    for x in 0..w {
+        // SAFETY: just checked.
+        unsafe {
+            let m = |y: usize| *mid.get_unchecked(y * 16 + x) as i32;
+            let mut v = (m(0), m(1), m(2), m(3), m(4));
+            for y in 0..h {
+                let next = m(y + 5);
+                put(b, p + y * S + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 512) >> 10));
+                v = (v.1, v.2, v.3, v.4, next);
+            }
         }
     }
 }
@@ -418,9 +490,11 @@ fn copy<const N: usize>(from: Picture, plane: usize, x: i32, y: i32, w: usize, h
     }
     let mut a = Area([0; S * 21]);
     let s = from.area::<N>(plane, x, y, w, h, &mut a.0, 0);
+    inside(b, p, w, h);
     for y in 0..h {
         if w > 2 {
-            words::copy_any(b, p + y * S, &a.0, s + y * S, w);
+            // SAFETY: b is checked; the source is less than a row of `a`, which has more after it.
+            unsafe { words::copy_any(b, p + y * S, &a.0, s + y * S, w) }
         } else {
             b[p + y * S..][..w].copy_from_slice(&a.0[s + y * S..][..w]);
         }
@@ -472,7 +546,7 @@ pub fn move_luma(from: Picture, x: i32, y: i32, w: usize, h: usize, b: &mut [u8]
 
 /// Moves a block of chroma: (x, y) in eighths of a pixel; `plane` is 1 for U, 2 for V.
 pub fn move_chroma(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
-    let (fx, fy, x, y) = ((x & 7) as u32, (y & 7) as u32, x >> 3, y >> 3);
+    let (fx, fy, x, y) = (x & 7, y & 7, x >> 3, y >> 3);
     if fx == 0 && fy == 0 {
         return copy::<8>(from, plane, x, y, w, h, b, p);
     }
@@ -480,10 +554,18 @@ pub fn move_chroma(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usi
     let s = from.area::<8>(plane, x, y, w + 1, h + 1, &mut a.0, 0);
     let s = &a.0[s..];
     let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    for j in 0..h {
-        let (r, n) = (&s[j * S..][..w + 1], &s[(j + 1) * S..][..w + 1]);
-        for (i, o) in b[p + j * S..][..w].iter_mut().enumerate() {
-            *o = ((k[0] * r[i] as u32 + k[1] * r[i + 1] as u32 + k[2] * n[i] as u32 + k[3] * n[i + 1] as u32 + 32) >> 6) as u8;
+    inside(s, 0, w + 1, h + 1);
+    inside(b, p, w, h);
+    for y in 0..h {
+        // SAFETY: just checked.
+        unsafe {
+            let px = |x, y| (get(s, y * S + x), get(s, y * S + S + x));
+            let mut l = px(0, y);
+            for x in 0..w {
+                let r = px(x + 1, y);
+                put(b, p + y * S + x, ((k[0] * l.0 + k[1] * r.0 + k[2] * l.1 + k[3] * r.1 + 32) >> 6) as u8);
+                l = r;
+            }
         }
     }
 }
@@ -517,9 +599,9 @@ impl Edge {
 }
 
 /// Whether four rows of pixels do not change across the edge: smoothing would leave them as they are.
-/// Most of a screen is like that.
+/// Most of a screen is like that. SAFETY: four rows or columns on each side must be inside.
 #[inline(always)]
-fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
+unsafe fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
     if UPRIGHT {
         (0..4).all(|i| {
             let w = words::word(d, at + i * S);
@@ -536,60 +618,66 @@ fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
 pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs: [u8; 4], e: &Edge) {
     let (across, along) = if UPRIGHT { (1, S) } else { (S, 1) };
     let n = if LUMA { 4 } else { 2 };
+    let reach = if LUMA { 4 } else { 2 };
+    assert!(at >= reach * across && at + (4 * n - 1) * along + (reach - 1) * across < d.len());
     for (k, bs) in bs.into_iter().enumerate() {
-        if bs == 0 || (LUMA && flat::<UPRIGHT>(d, at + k * 4 * along)) {
+        // SAFETY: this and all pixels below are inside, as just checked.
+        if bs == 0 || (LUMA && unsafe { flat::<UPRIGHT>(d, at + k * 4 * along) }) {
             continue;
         }
         for i in 0..n {
             let q = at + (k * n + i) * along;
-            let px = |i: usize| d[i] as i32;
+            let px = |i: usize| unsafe { get(d, i) };
             let (p1, p0, q0, q1) = (px(q - 2 * across), px(q - across), px(q), px(q + across));
             if (p0 - q0).abs() >= e.alpha || (p1 - p0).abs() >= e.beta || (q1 - q0).abs() >= e.beta {
                 continue;
             }
+            let (p2, q2, p3, q3) = if LUMA {
+                (px(q - 3 * across), px(q + 2 * across), px(q - 4 * across), px(q + 3 * across))
+            } else {
+                (0, 0, 0, 0)
+            };
+            let mut set = |i: usize, v: u8| unsafe { put(d, i, v) };
             if !LUMA {
                 if bs == 4 {
-                    d[q - across] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
-                    d[q] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
+                    set(q - across, ((2 * p1 + p0 + q1 + 2) >> 2) as u8);
+                    set(q, ((2 * q1 + q0 + p1 + 2) >> 2) as u8);
                 } else {
                     let tc = e.tc0[bs as usize - 1] as i32 + 1;
                     let v = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-                    d[q - across] = clip(p0 + v);
-                    d[q] = clip(q0 - v);
+                    set(q - across, clip(p0 + v));
+                    set(q, clip(q0 - v));
                 }
                 continue;
             }
-            let (p2, q2) = (px(q - 3 * across), px(q + 2 * across));
             let (ap, aq) = ((p2 - p0).abs() < e.beta, (q2 - q0).abs() < e.beta);
             if bs == 4 {
                 let close = (p0 - q0).abs() < (e.alpha >> 2) + 2;
                 if close && ap {
-                    let p3 = px(q - 4 * across);
-                    d[q - across] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u8;
-                    d[q - 2 * across] = ((p2 + p1 + p0 + q0 + 2) >> 2) as u8;
-                    d[q - 3 * across] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u8;
+                    set(q - across, ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u8);
+                    set(q - 2 * across, ((p2 + p1 + p0 + q0 + 2) >> 2) as u8);
+                    set(q - 3 * across, ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u8);
                 } else {
-                    d[q - across] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
+                    set(q - across, ((2 * p1 + p0 + q1 + 2) >> 2) as u8);
                 }
                 if close && aq {
-                    let q3 = d[q + 3 * across] as i32;
-                    d[q] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as u8;
-                    d[q + across] = ((p0 + q0 + q1 + q2 + 2) >> 2) as u8;
-                    d[q + 2 * across] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u8;
+                    set(q, ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as u8);
+                    set(q + across, ((p0 + q0 + q1 + q2 + 2) >> 2) as u8);
+                    set(q + 2 * across, ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u8);
                 } else {
-                    d[q] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
+                    set(q, ((2 * q1 + q0 + p1 + 2) >> 2) as u8);
                 }
             } else {
                 let tc0 = e.tc0[bs as usize - 1] as i32;
                 let tc = tc0 + ap as i32 + aq as i32;
                 let v = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-                d[q - across] = clip(p0 + v);
-                d[q] = clip(q0 - v);
+                set(q - across, clip(p0 + v));
+                set(q, clip(q0 - v));
                 if ap {
-                    d[q - 2 * across] = (p1 + ((p2 + ((p0 + q0 + 1) >> 1) - 2 * p1) >> 1).clamp(-tc0, tc0)) as u8;
+                    set(q - 2 * across, (p1 + ((p2 + ((p0 + q0 + 1) >> 1) - 2 * p1) >> 1).clamp(-tc0, tc0)) as u8);
                 }
                 if aq {
-                    d[q + across] = (q1 + ((q2 + ((p0 + q0 + 1) >> 1) - 2 * q1) >> 1).clamp(-tc0, tc0)) as u8;
+                    set(q + across, (q1 + ((q2 + ((p0 + q0 + 1) >> 1) - 2 * q1) >> 1).clamp(-tc0, tc0)) as u8);
                 }
             }
         }
