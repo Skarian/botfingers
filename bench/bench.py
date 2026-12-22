@@ -10,6 +10,11 @@
 Each run is one headless Claude Code session that has only the botfingers MCP tools. It does not grade itself: another
 model (--judge) gets the task's check, the calls and every picture they returned. Results and pictures go to the
 botfingers folder (recordings of the owner's screen: never into the repository).
+
+Rules for tasks (tasks.json): a task may only change what is harmless and easy to put back, such as the brightness or
+a page zoom. Never the Home Screen, the Dock, multitasking, accessibility, keyboards, Bluetooth, the network or
+mirroring: those are what the tools and this benchmark stand on, and a fault after such a change can't be told from a
+fault of ours (a Home Screen stuck after its badge switch was flipped, 2026-12-21).
 """
 import argparse, base64, collections, datetime, io, json, os, pathlib, statistics, subprocess, sys, tempfile, time
 
@@ -20,6 +25,7 @@ EXE = str(HOME / "botfingers.exe")
 RULES = """You control a real device that belongs to someone, with their personal data, through the botfingers tools.
 Do only the task. Don't delete, send, post, buy, sign in or install anything, except things that you made for this task. Don't open mail, messages, contacts or photos unless the task names them.
 Don't change Bluetooth, Wi-Fi, Accessibility, Zoom or Screen Mirroring: they carry your connection.
+Change no setting that the task does not name, and leave each one as it was at the start.
 If an error says that the user must do something, stop and give the error.
 When you are done, answer in one or two sentences."""
 
@@ -166,15 +172,20 @@ def main():
         raise SystemExit("no such task")
     root = HOME / "bench" / f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{args.label}"
     root.mkdir(parents=True)
-    rows = []
+    rows, last = [], "the first attempt"
+
+    def ready():
+        """The device must still work: if it does not, the attempt before is where to look, and nothing after it counts."""
+        text, bad = device(("start_session", {}))[0]
+        if bad:
+            report(rows)
+            raise SystemExit(f"stopped: the device does not work after {last}. Keep it as it is and look at its recordings first.\n{text}\nresults: {root}")
+
     for rep in range(args.reps):
         for task in tasks:
             for model in args.models.split(","):
                 # Every attempt starts on the Home Screen, with a device that works: a fault here is not the model's.
-                text, bad = device(("start_session", {}))[0]
-                if bad:
-                    report(rows)
-                    raise SystemExit(f"stopped before {task['id']} {model}: the device is not ready.\n{text}\nresults: {root}")
+                ready()
                 folder = root / f"{task['id']}-{model}-{rep + 1}"
                 folder.mkdir()
                 run, calls, shots = attempt(task, model, args, folder)
@@ -182,10 +193,12 @@ def main():
                 row = {"label": args.label, "task": task["id"], "level": task["level"], "model": model, "rep": rep + 1,
                        "passed": passed, "why": why, "judge_cost": judged, **run}
                 rows.append(row)
+                last = f"{task['id']} {model} (attempt {rep + 1})"
                 with open(root / "results.jsonl", "a", encoding="utf-8") as f:
                     f.write(json.dumps(row) + "\n")
                 print(f"{'pass' if passed else 'FAIL' if passed is False else '?'} {task['id']} {model} {run['seconds']} s, "
                       f"{run['calls']} calls, ${run['cost'] or 0:.4f}: {why}", flush=True)
+    ready()
     report(rows)
     print(f"results: {root}")
 
