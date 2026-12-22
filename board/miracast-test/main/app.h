@@ -5,8 +5,10 @@
 
 #define NAME "ESP32 TEST"
 #define SSID "DIRECT-ESP32-TEST"
-// Windows gives up its first try 28 of 42 times on channel 6 and 4 of 10 on channel 1, but 0 of 30 on 11.
-#define CHANNEL 11
+// The S23+ lost 0.05% of the packets on 6 and 82% on 11, where strong networks are (same place, -83 dBm). Windows
+// however gives up its first try 28 of 42 times on 6, 4 of 10 on 1 and 0 of 30 on 11.
+#define CHANNEL 6
+extern uint8_t channel; // the one in use
 
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
 void p2p_start(const uint8_t mac[6], void (*pressed)(void));

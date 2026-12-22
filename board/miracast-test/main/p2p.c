@@ -119,13 +119,13 @@ static void probe_response(const uint8_t *to) {
     PUT(&b, 0, strlen(SSID));
     put(&b, SSID, strlen(SSID));
     PUT(&b, 1, 8, 0x8B, 0x96, 0x82, 0x84, 0x0C, 0x18, 0x30, 0x60);
-    PUT(&b, 3, 1, CHANNEL);
+    PUT(&b, 3, 1, channel);
     PUT(&b, 42, 1, 0);
     // WPA2, AES, password. It must be byte for byte what the driver's beacon has, or phones drop the connection.
     PUT(&b, 48, 20, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 2, 0, 0);
     PUT(&b, 50, 4, 0x6C, 0x12, 0x24, 0x48);
     PUT(&b, 45, 26, 0x2C, 0x00, 0x17, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    PUT(&b, 61, 22, CHANNEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    PUT(&b, 61, 22, channel, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     PUT(&b, 0xDD, 24, 0x00, 0x50, 0xF2, 2, 1, 1, 0, 0, 0x03, 0xA4, 0, 0, 0x27, 0xA4, 0, 0, 0x42, 0x43, 0x5E, 0, 0x62, 0x32, 0x2F, 0);
     put_wps(&b);
     put_p2p(&b, false);

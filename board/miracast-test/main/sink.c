@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -44,7 +45,9 @@ static void video(void *arg) {
             esp_restart();
         }
         if (now - since >= 1000000) {
-            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before));
+            wifi_sta_list_t near = {0};
+            esp_wifi_ap_get_sta_list(&near);
+            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing; channel %d, %d dBm", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before), channel, near.sta[0].rssi);
             packets = bytes = 0;
             lost_before = lost;
             since = now;

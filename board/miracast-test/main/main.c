@@ -6,6 +6,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_random.h"
+#include "esp_attr.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_wps.h"
@@ -59,11 +60,19 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     }
 }
 
+RTC_NOINIT_ATTR uint8_t channel; // stays over a restart
+
 static void keys(void *arg) {
     usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
-    for (char k;;)
-        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) == 1 && k == 'j') screen_send();
+    for (char k;;) {
+        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) != 1) continue;
+        if (k == 'j') screen_send();
+        int to = k >= '1' && k <= '9' ? k - '0' : k == 'a' ? 10 : k == 'b' ? 11 : 0;
+        if (!to) continue;
+        channel = to;
+        ESP_LOGI(TAG, "to channel %d, also the phone: %s", to, esp_err_to_name(esp_wifi_set_channel(to, WIFI_SECOND_CHAN_NONE)));
+    }
 }
 
 void app_main(void) {
@@ -71,6 +80,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
+    if (esp_reset_reason() != ESP_RST_SW || channel < 1 || channel > 11) channel = CHANNEL;
     screen_start();
     press = xSemaphoreCreateBinary();
     paired = xSemaphoreCreateBinary();
@@ -82,7 +92,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, event, NULL));
 
-    wifi_config_t ap = {.ap = {.ssid = SSID, .ssid_len = strlen(SSID), .channel = CHANNEL, .authmode = WIFI_AUTH_WPA2_PSK,
+    wifi_config_t ap = {.ap = {.ssid = SSID, .ssid_len = strlen(SSID), .channel = channel, .authmode = WIFI_AUTH_WPA2_PSK,
                                .pairwise_cipher = WIFI_CIPHER_TYPE_CCMP, .max_connection = 2, .beacon_interval = 100}};
     snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%08lx%08lx", esp_random(), esp_random());
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
@@ -101,7 +111,7 @@ void app_main(void) {
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_AP, mac));
     p2p_start(mac, pressed);
-    ESP_LOGI(TAG, "STEP 1: \"" NAME "\" is on the air, " MACSTR ", channel %d", MAC2STR(mac), CHANNEL);
+    ESP_LOGI(TAG, "STEP 1: \"" NAME "\" is on the air, " MACSTR ", channel %d", MAC2STR(mac), channel);
 
     for (;;) {
         if (xSemaphoreTake(press, pdMS_TO_TICKS(20)))
