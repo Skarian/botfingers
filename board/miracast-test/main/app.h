@@ -1,0 +1,15 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#define NAME "botfingers board"
+#define SSID "DIRECT-bf-botfingers"
+#define CHANNEL 6
+
+// Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
+void p2p_start(const uint8_t mac[6], void (*pressed)(void));
+void p2p_joined(void); // stop listening for other phones: the video needs the radio
+
+// The receiving end of the video: ip is the phone's.
+void sink_start(uint32_t ip);
+void sink_dump(void);

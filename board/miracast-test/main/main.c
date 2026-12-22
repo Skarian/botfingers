@@ -1,0 +1,92 @@
+#include "app.h"
+#include "driver/usb_serial_jtag.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_wifi.h"
+#include "esp_wps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include <string.h>
+
+// Does a phone's Smart View connect to an ESP32? It logs each step, from the search to the video packets.
+
+static const char *TAG = "main";
+static SemaphoreHandle_t press;
+
+static void pressed(void) { xSemaphoreGive(press); }
+
+static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
+        ip_event_ap_staipassigned_t *e = data;
+        ESP_LOGI(TAG, "STEP 5: the phone has address " IPSTR, IP2STR(&e->ip));
+        p2p_joined();
+        sink_start(e->ip.addr);
+        return;
+    }
+    if (base != WIFI_EVENT) return;
+    switch (id) {
+    case WIFI_EVENT_AP_STACONNECTED: {
+        wifi_event_ap_staconnected_t *e = data;
+        ESP_LOGI(TAG, "STEP 4: " MACSTR " is on the network", MAC2STR(e->mac));
+        break;
+    }
+    case WIFI_EVENT_AP_STADISCONNECTED: {
+        wifi_event_ap_stadisconnected_t *e = data;
+        ESP_LOGI(TAG, MACSTR " left, reason %d", MAC2STR(e->mac), e->reason);
+        break;
+    }
+    case WIFI_EVENT_AP_WPS_RG_SUCCESS: ESP_LOGI(TAG, "STEP 3: push button pairing done"); break;
+    case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); break;
+    case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); break;
+    case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); break;
+    }
+}
+
+static void keys(void *arg) {
+    usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
+    for (char k;;)
+        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) == 1 && k == 'd') sink_dump();
+}
+
+void app_main(void) {
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_ap();
+    press = xSemaphoreCreateBinary();
+    xTaskCreate(keys, "keys", 4096, NULL, 3, NULL);
+
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    init.nvs_enable = false;
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, event, NULL));
+
+    wifi_config_t ap = {.ap = {.ssid = SSID, .ssid_len = strlen(SSID), .channel = CHANNEL, .authmode = WIFI_AUTH_WPA2_PSK,
+                               .pairwise_cipher = WIFI_CIPHER_TYPE_CCMP, .max_connection = 2, .beacon_interval = 100}};
+    snprintf((char *)ap.ap.password, sizeof ap.ap.password, "%08lx%08lx", esp_random(), esp_random());
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    esp_wps_config_t wps = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
+    strcpy(wps.factory_info.manufacturer, "botfingers");
+    strcpy(wps.factory_info.device_name, NAME);
+    ESP_ERROR_CHECK(esp_wifi_ap_wps_enable(&wps));
+
+    uint8_t mac[6];
+    ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_AP, mac));
+    p2p_start(mac, pressed);
+    ESP_LOGI(TAG, "STEP 1: \"" NAME "\" is on the air, " MACSTR ", channel %d", MAC2STR(mac), CHANNEL);
+
+    for (;;) {
+        xSemaphoreTake(press, portMAX_DELAY);
+        ESP_LOGI(TAG, "STEP 2: a phone asks to join; button pressed: %s", esp_err_to_name(esp_wifi_ap_wps_start(NULL)));
+    }
+}
