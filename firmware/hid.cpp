@@ -87,6 +87,16 @@ bool hid_is_target(int conn) { return conn >= 0 && IpadTarget::conn(target.sessi
 bool hid_ready() { return hid_is_target(IpadTarget::conn(target.session())); }
 uint32_t hid_session() { return target.session(); }
 
+String hid_peer() {
+  ble_gap_conn_desc d;
+  int conn = IpadTarget::conn(target.session());
+  if (!hid_is_target(conn) || ble_gap_conn_find(conn, &d)) return "";
+  const uint8_t *a = d.peer_id_addr.val;  // little-endian
+  char s[13];
+  snprintf(s, sizeof s, "%02x%02x%02x%02x%02x%02x", a[5], a[4], a[3], a[2], a[1], a[0]);
+  return s;
+}
+
 bool hid_begin_command(uint32_t s) {
   if (s != target.session()) return false;
   failed = false;

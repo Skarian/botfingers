@@ -37,14 +37,15 @@ For agents (MCP):
   botfingers serve token        the token that requests must carry
 
 To find a fault:
-  botfingers devices            the boards in range
-  botfingers device info        the state of the board and the iPad
-  botfingers device send TEXT   one raw command to the board (docs/board-protocol.md)
+  botfingers devices            your devices, and whether each is connected and mirroring
+  botfingers boards             the boards in range
+  botfingers board info         the state of the board and what it is connected to
+  botfingers board send TEXT    one raw command to the board (docs/board-protocol.md)
   botfingers logs [--board]     the end of botfingers' log, or the board's own
   botfingers daemon stop        stop the process that holds the connection; it starts again by itself
   botfingers version
 
---device ID, or BOTFINGERS_DEVICE, says which board, if there are several. Everything is kept in one folder:
+--device NAME, or BOTFINGERS_DEVICE, says which device, or which board by its id, if there are several. Everything is kept in one folder:
 %LOCALAPPDATA%\botfingers, or BOTFINGERS_HOME.
 `
 
@@ -74,7 +75,7 @@ func run(args []string) error {
 	}
 	client := &daemon.Client{Dir: home, Version: version()}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
-	device := fs.String("device", os.Getenv("BOTFINGERS_DEVICE"), "the board's id, or its last 4 digits")
+	device := fs.String("device", os.Getenv("BOTFINGERS_DEVICE"), "a device's name, or a board's id or its last 4 digits")
 	listen := fs.String("listen", "127.0.0.1:7844", "serve: the address")
 	noToken := fs.Bool("no-token", false, "serve: take requests without the token, from this computer only")
 	ofBoard := fs.Bool("board", false, "logs: the board's own")
@@ -91,12 +92,12 @@ func run(args []string) error {
 		return setup(home, client)
 	case cmd == "setup firmware":
 		return setupFirmware(home, client)
-	case cmd == "devices", cmd == "pair", cmd == "unpair":
+	case cmd == "devices", cmd == "boards", cmd == "pair", cmd == "unpair":
 		return ask(daemon.Request{Cmd: cmd})
-	case cmd == "device info":
+	case cmd == "board info":
 		return ask(daemon.Request{Cmd: "info"})
-	case strings.HasPrefix(cmd, "device send "):
-		return ask(daemon.Request{Cmd: "send", Text: strings.TrimPrefix(cmd, "device send ")})
+	case strings.HasPrefix(cmd, "board send "):
+		return ask(daemon.Request{Cmd: "send", Text: strings.TrimPrefix(cmd, "board send ")})
 	case cmd == "logs" && *ofBoard:
 		return ask(daemon.Request{Cmd: "boardlog"})
 	case cmd == "logs":

@@ -19,10 +19,8 @@ import (
 // right way round; if it opens only with the axes turned, the iPad is the other way round; if neither, no touch
 // arrives.
 func (c *Conn) start(ctx context.Context, req Request) (string, error) {
-	if c.firstStatus()["hid"] != "ok" {
-		return "", noHID(c)
-	}
-	if err := c.screenUp(ctx); err != nil {
+	c.firstStatus()
+	if err := both(c.bluetoothUp(), c.screenUp(ctx)); err != nil {
 		return "", err
 	}
 	if req.Text != "" && req.Text != "auto" {
@@ -85,12 +83,13 @@ func (s *Server) action(ctx context.Context, c *Conn, req Request) (out map[stri
 	switch req.Cmd {
 	case "tap", "longpress", "swipe", "pinch", "rotate", "drag", "scrollcapture", "lift":
 		isTouch = true
-	case "start", "text", "keys", "home":
+	case "start", "add", "text", "keys", "home":
 	default:
 		return nil, fmt.Errorf("unknown command %q", req.Cmd)
 	}
 	out = map[string]any{}
-	if req.Cmd != "start" {
+	connects := req.Cmd == "start" || req.Cmd == "add"
+	if !connects {
 		if err := c.ready(ctx, &req, isTouch); err != nil {
 			if p, is := err.(*Problem); is && p.Code == "screen_changed" {
 				if out["hint"] = p.Error(); c.picture(ctx, out) == nil {
@@ -112,7 +111,11 @@ func (s *Server) action(ctx context.Context, c *Conn, req Request) (out map[stri
 	}()
 	switch req.Cmd {
 	case "start":
-		out["message"], err = c.start(ctx, req)
+		if out["message"], err = c.start(ctx, req); err == nil {
+			err = s.remember(c)
+		}
+	case "add":
+		out["message"], err = s.addDevice(ctx, c, req.Text)
 	case "scrollcapture":
 		err = c.scrollCapture(ctx, req, out)
 	default:
@@ -128,7 +131,7 @@ func (s *Server) action(ctx context.Context, c *Conn, req Request) (out map[stri
 	out["action"] = a.N
 	if err := c.picture(ctx, out); err != nil {
 		out["picture_error"] = s.explain(err, c, req.Cmd).Error()
-	} else if before != nil && req.Cmd != "start" {
+	} else if before != nil && !connects {
 		did := didChange(before, c.Frame(), req)
 		a.Changed, out["changed"] = &did, did
 		if isTouch && req.Cmd != "lift" {
@@ -187,8 +190,8 @@ func actionArgs(req Request) string {
 // ready: whether an action can be sent now; the agent's coordinates become the screen's.
 func (c *Conn) ready(ctx context.Context, req *Request, isTouch bool) error {
 	err := func() error {
-		if st, _ := c.Status(); st["hid"] == "off" {
-			return noHID(c)
+		if err := c.bluetoothUp(); err != nil {
+			return err
 		}
 		if err := c.screenUp(ctx); err != nil || !isTouch {
 			return err
@@ -220,12 +223,12 @@ func (c *Conn) place(req *Request) error {
 	c.mu.Unlock()
 	if !pad.checked {
 		return &Problem{Code: "no_session", What: "It isn't known yet which way round the iPad is, so touches could land on the wrong side. Nothing was sent.",
-			Next: "Call start_session (it goes to the Home Screen to test), or set_orientation if you know it and want to stay in this app."}
+			Next: "Call connect (it goes to the Home Screen to test), or set_orientation if you know it and want to stay in this app."}
 	}
 	if wide := landscape(f); wide != pad.landscape {
 		now := shapeName(wide)
 		return &Problem{Code: "ipad_turned", What: "The screen has turned to " + now + " since the orientation was checked. Nothing was sent.",
-			Next: fmt.Sprintf("If the iPad itself was turned, call start_session. If the app turned the screen by itself, call set_orientation %s; if touches then land on the opposite side, use %s_reversed.", now, now)}
+			Next: fmt.Sprintf("If the iPad itself was turned, call connect. If the app turned the screen by itself, call set_orientation %s; if touches then land on the opposite side, use %s_reversed.", now, now)}
 	}
 	pts, err := onScreen(req.Pts, req.Of, f.Bounds())
 	req.Pts = pts
@@ -308,6 +311,6 @@ func missHint(misses int, cmd string) string {
 	case misses == 1:
 		return "Nothing visible changed. Check on the picture that the target is where you touched and can be pressed. Something slow may still be loading: take a screenshot. A very small change can go unnoticed here."
 	}
-	return fmt.Sprintf("%d touches in a row changed nothing visible. Don't repeat them. Try one tap on something that surely reacts, such as another row or tab. If that does nothing either, call start_session (it leaves the app): "+
+	return fmt.Sprintf("%d touches in a row changed nothing visible. Don't repeat them. Try one tap on something that surely reacts, such as another row or tab. If that does nothing either, call connect (it leaves the app): "+
 		"it tests whether touches arrive at all and whether the iPad was turned round, and says how to fix it.", misses)
 }

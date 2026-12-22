@@ -46,8 +46,12 @@ Add the MCP server to your agent, with the path that `botfingers setup` printed.
 claude mcp add botfingers -- C:\Users\YOU\AppData\Local\botfingers\botfingers.exe mcp
 ```
 
-Then, on the iPad, open Control Center, tap Screen Mirroring and choose botfingers. Ask your agent to do something. If
-something is missing, the tools say what to do.
+Then, on the iPad, open Control Center, tap Screen Mirroring and choose botfingers. The first time, tell your agent "add
+my ipad". From then on "connect to my ipad" is enough, or just ask it to do something there.
+
+A device needs two things: the board's Bluetooth connected to it, and its screen mirroring to the PC. The agent sees both
+for each of your devices, notices when the wrong one is mirroring, and tells you what to do. The board touches one device
+at a time.
 
 With `botfingers serve` it runs as a service over HTTP instead, and mirroring lasts when an agent ends.
 `botfingers help` lists the other commands.

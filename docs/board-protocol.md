@@ -82,8 +82,9 @@ The text inside begins with one letter:
 
 - `c`, from the PC: `<id> <command>`
 - `r`, from the board: `<id> ok`, `<id> ok <value>` or `<id> err <why>`
-- `s`, from the board, once a second: its status, `{"fw":"0.3.0","up":<ms>,"rst":"<why it last restarted>","hid":"ok|off","mtu":<bytes>,"heap":<bytes free>}`.
-  `hid` is `ok` while an iPad is connected and takes touches.
+- `s`, from the board, once a second: its status, `{"fw":"0.3.1","up":<ms>,"rst":"<why it last restarted>","hid":"ok|off","peer":"<address>","mtu":<bytes>,"heap":<bytes free>}`.
+  `hid` is `ok` while an iPad is connected and takes touches, and `peer` is then its Bluetooth address (12 hex digits, the one it paired
+  with).
 
 `internal/board/testdata/vectors.json` has fixed values to test an implementation with.
 

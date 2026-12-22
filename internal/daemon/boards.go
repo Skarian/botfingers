@@ -25,7 +25,7 @@ var (
 	connectTimeout = 15 * time.Second
 )
 
-type deviceInfo struct {
+type boardInfo struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Paired    bool   `json:"paired"`
@@ -33,12 +33,12 @@ type deviceInfo struct {
 	Problem   string `json:"problem,omitempty"` // why a board in range can't be reached now
 }
 
-func (s *Server) devices(ctx context.Context) (any, error) {
-	list, seen := []deviceInfo{}, map[string]bool{}
+func (s *Server) boards(ctx context.Context) (any, error) {
+	list, seen := []boardInfo{}, map[string]bool{}
 	s.mu.Lock()
 	for _, c := range s.conns {
 		if c.connected() {
-			list = append(list, deviceInfo{ID: c.ID, Name: c.Name, Paired: true, Connected: true})
+			list = append(list, boardInfo{ID: c.ID, Name: c.Name, Paired: true, Connected: true})
 			seen[c.ID[8:]] = true
 		}
 	}
@@ -52,7 +52,7 @@ func (s *Server) devices(ctx context.Context) (any, error) {
 		if seen[suf] {
 			continue
 		}
-		d := deviceInfo{ID: suf, Name: f.Name}
+		d := boardInfo{ID: suf, Name: f.Name}
 		if f.Taken {
 			d.Problem = errTaken.Error()
 		}
@@ -61,7 +61,7 @@ func (s *Server) devices(ctx context.Context) (any, error) {
 		}
 		list = append(list, d)
 	}
-	return map[string]any{"devices": list}, nil
+	return map[string]any{"boards": list}, nil
 }
 
 func (s *Server) scan(ctx context.Context) ([]board.Found, error) {

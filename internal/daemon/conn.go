@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Skarian/botfingers/internal/board"
+	"github.com/Skarian/botfingers/internal/config"
 	"github.com/Skarian/botfingers/internal/mirror"
 	"github.com/Skarian/botfingers/internal/touch"
 )
@@ -44,6 +45,7 @@ type Conn struct {
 	updated time.Time     // when the last frame came
 	wake    chan struct{} // closed and replaced on every frame
 
+	device   *config.Device // which one it was connected to (devices.go)
 	pad      padState
 	began    time.Time     // when the last action began: what changed since is its doing
 	ended    time.Time     // when it ended
@@ -271,7 +273,7 @@ func (c *Conn) screenUp(ctx context.Context) error {
 	if !c.live() {
 		return noScreen(c.mirror)
 	}
-	return nil
+	return c.rightScreen()
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

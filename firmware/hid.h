@@ -11,6 +11,7 @@ void hid_subscribed(uint16_t conn);
 void hid_left(uint16_t conn);
 bool hid_is_target(int conn);
 bool hid_ready();        // there is one
+String hid_peer();       // its Bluetooth address, which stays the same; "": none
 uint32_t hid_session();  // changes when it leaves
 
 // Before a command that came in during that session; false when the iPad has changed since.

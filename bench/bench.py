@@ -211,7 +211,7 @@ def main():
 
     def ready():
         """The device must still work: if it does not, the attempt before is where to look, and nothing after it counts."""
-        text, bad = device(("start_session", {}))[0]
+        text, bad = device(("connect", {}))[0]
         if bad:
             report(rows)
             raise SystemExit(f"stopped: the device does not work after {last}. Keep it as it is and look at its recordings first.\n{text}\nresults: {root}")

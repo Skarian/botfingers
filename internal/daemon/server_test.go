@@ -175,8 +175,8 @@ func (takenTransport) Connect(context.Context, board.Found) (board.Link, error) 
 // A board whose slots are taken is listed with the reason, not left out.
 func TestBoardWithSlotsTaken(t *testing.T) {
 	c, _ := start(t, takenTransport{})
-	r, data := call(t, c, Request{Cmd: "devices"})
-	list, _ := data["devices"].([]any)
+	r, data := call(t, c, Request{Cmd: "boards"})
+	list, _ := data["boards"].([]any)
 	if r.Status != "ok" || len(list) != 1 {
 		t.Fatalf("devices: %+v", r)
 	}

@@ -33,7 +33,7 @@ func noHID(c *Conn) *Problem {
 		What: fmt.Sprintf("This computer reaches the board, but the iPad is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", c.Name),
 		Next: fmt.Sprintf("Tell the user: on the iPad open Settings > Bluetooth, turn Bluetooth on and tap %q under My Devices. "+
 			"If it is not there or won't connect: tap (i) next to it > Forget This Device, unplug the board and plug it in again, then within 3 minutes tap %q under Other Devices and tap Pair. "+
-			"When they say it is connected, call start_session.", c.Name, c.Name)}
+			"When they say it is connected, call connect.", c.Name, c.Name)}
 }
 
 func noScreen(m *mirror.Receiver) *Problem {
@@ -45,7 +45,7 @@ func noScreen(m *mirror.Receiver) *Problem {
 	return &Problem{Code: "ipad_not_mirroring", What: "No picture is coming from the iPad.",
 		Next: fmt.Sprintf("Tell the user: unlock the iPad, swipe down from its top right corner to open Control Center, tap Screen Mirroring (two overlapping rectangles) and choose %q. "+
 			"If it is not listed, put the iPad and this computer on the same Wi-Fi network. If it says it is mirroring already, stop it and choose it again. "+
-			"Then call start_session.", mirror.Name)}
+			"Then call connect.", mirror.Name)}
 }
 
 func touchIgnored(detail string) *Problem {
@@ -55,7 +55,7 @@ func touchIgnored(detail string) *Problem {
 			"If an icon is dimmed or floats above the dock, the Home Screen itself is stuck: tell the user which icons, and that locking the iPad did not clear this before but a restart may. " +
 			"Otherwise Zoom is most likely off, and iPadOS then ignores the board's touches although keys and Home work. " +
 			"Tell the user: on the iPad open Settings > Accessibility > Zoom and turn on the switch at the top " +
-			"(the picture need not stay magnified: a double tap with three fingers undoes that). Then call start_session.",
+			"(the picture need not stay magnified: a double tap with three fingers undoes that). Then call connect.",
 		Detail: detail}
 }
 
@@ -77,18 +77,18 @@ func problem(err error) *Problem {
 	switch {
 	case is(board.ErrBluetooth):
 		return &Problem{"computer_bluetooth_off", "This computer's Bluetooth is off or unavailable, so it can't reach the board.",
-			"Tell the user to turn Bluetooth on in this computer's settings, then call start_session.", msg}
+			"Tell the user to turn Bluetooth on in this computer's settings, then call connect.", msg}
 	case is(errNotFound):
 		return &Problem{"board_not_found", "The board can't be found over Bluetooth.",
-			"Tell the user: check that the board has power (USB cable in, its light on) and is within a few metres of this computer; if it is, unplug it and plug it in again. Then call start_session.", msg}
+			"Tell the user: check that the board has power (USB cable in, its light on) and is within a few metres of this computer; if it is, unplug it and plug it in again. Then call connect.", msg}
 	case is(errTaken):
 		return &Problem{"board_taken", "The board is connected to another computer or session already.",
-			"Close the other botfingers, wait 20 seconds and call start_session.", msg}
+			"Close the other botfingers, wait 20 seconds and call connect.", msg}
 	case is(errNotPaired, board.ErrNoKey):
 		return &Problem{"board_not_paired", "This computer is not paired with the board.",
-			"Tell the user to unplug the board and plug it in again, run `botfingers pair` on this computer within 3 minutes, then call start_session.", msg}
+			"Tell the user to unplug the board and plug it in again, run `botfingers pair` on this computer within 3 minutes, then call connect.", msg}
 	case is(errSeveral):
-		return &Problem{"several_boards", "More than one board is in range.", "Pass device with the id of the one to use.", msg}
+		return &Problem{"several_boards", "More than one board is in range.", "Tell the user to unplug all but the one to use, or to set BOTFINGERS_DEVICE to its id.", msg}
 	case is(errNoAnswer, board.ErrConnect, board.ErrSession):
 		return &Problem{"board_link_lost", "The Bluetooth link between this computer and the board dropped or didn't answer.",
 			"The action may or may not have happened: take a screenshot before you do it again. If this comes back, tell the user to unplug the board and plug it in again, near this computer.", msg}

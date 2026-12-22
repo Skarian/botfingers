@@ -298,7 +298,7 @@ func (s *Server) recording(req Request) (map[string]any, error) {
 	rec.Unlock()
 	if len(as) == 0 {
 		return nil, &Problem{Code: "no_recordings", What: "Nothing is recorded yet.",
-			Next: "Do an action first (or start_session, after a restart); each one is recorded under its number."}
+			Next: "Do an action first (or connect, after a restart); each one is recorded under its number."}
 	}
 	a := as[len(as)-1]
 	if req.Count > 0 {

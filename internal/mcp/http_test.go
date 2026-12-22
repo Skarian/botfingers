@@ -45,7 +45,7 @@ func TestServeHTTPNeedsTheToken(t *testing.T) {
 		Result struct{ Tools []tool }
 	}
 	json.NewDecoder(res.Body).Decode(&m)
-	if len(m.Result.Tools) != len(tools) || m.Result.Tools[0].Name != "start_session" {
+	if len(m.Result.Tools) != len(tools) || m.Result.Tools[0].Name != "connect" {
 		t.Fatalf("tools: %+v", m.Result.Tools)
 	}
 	// a notification has no reply

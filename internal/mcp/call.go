@@ -45,8 +45,14 @@ func (s *Server) call(name string, args map[string]any) map[string]any {
 	}
 	req.Ms, req.Count, req.Fingers = int(f("duration_ms")), int(f("count")), int(f("fingers"))
 	switch name {
-	case "start_session":
+	case "connect":
 		req.Cmd, req.Text = "start", str("orientation")
+	case "list_devices":
+		req.Cmd = "devices"
+	case "add_device":
+		req.Cmd, req.Text = "add", str("name")
+	case "remove_device":
+		req.Cmd, req.Text = "remove", str("name")
 	case "set_orientation":
 		req.Cmd, req.Text = "orientation", str("orientation")
 	case "screenshot", "lift":
@@ -90,8 +96,6 @@ func (s *Server) call(name string, args map[string]any) map[string]any {
 		}
 		req.Cmd, req.Text = "script", code
 		req.Args, _ = args["args"].(map[string]any)
-	case "device_info":
-		req.Cmd = "info"
 	default:
 		return textResult("unknown tool "+name, true)
 	}
@@ -114,7 +118,7 @@ func (s *Server) call(name string, args map[string]any) map[string]any {
 	if r.Status != "ok" {
 		return textResult(r.Error, true)
 	}
-	if name == "device_info" {
+	if name == "list_devices" || name == "remove_device" {
 		return textResult(string(r.Raw), false)
 	}
 	return s.result(name, r.Raw, args["files"] == true)

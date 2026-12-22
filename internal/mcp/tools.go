@@ -2,7 +2,7 @@ package mcp
 
 // What an agent reads: the instructions and the tools' descriptions. call.go turns a call into a request for the daemon.
 
-const instructions = "Drives a real iPad. Call start_session first: it checks the connections, finds which way round the iPad is and returns the screen. " +
+const instructions = "Drives the user's real iPads. When the user names one (\"my ipad\"), call connect with that name first: it checks the connections, finds which way round the iPad is and returns the screen. " +
 	"Then loop: look at the last picture, do one action, look at the picture it returns (no separate screenshot needed). " +
 	"If the project you work in lists a playbook for the job, run it with run_playbook instead of doing its steps yourself. " +
 	"Coordinates are always pixels of the last full picture, x from its left and y from its top. " +
@@ -20,9 +20,14 @@ var (
 	fingersProp = map[string]any{"type": "integer", "description": "2 (default), 4 or 5"}
 
 	tools = []tool{
-		{"start_session", "Call this first, and again whenever an error or hint says so. Checks the board, the iPad's Bluetooth, mirroring and touch, and says exactly what the user must fix if one fails. It finds the orientation itself by going to the Home Screen and swiping Search open and closed. To stay in the app that is open, pass the orientation if you are sure of it (touch is then not tested). Returns the screen.", schema(nil,
-			map[string]any{"orientation": orientationProp("default auto: test it", "auto")})},
-		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call start_session.", schema([]string{"orientation"},
+		{"connect", "Connect to one of the user's devices by its name. Call this first, and again whenever an error or hint says so. Checks its Bluetooth, its screen mirroring and touch, and says exactly what the user must fix if one fails. It finds the orientation itself by going to the Home Screen and swiping Search open and closed. To stay in the app that is open, pass the orientation if you are sure of it (touch is then not tested). Returns the screen.", schema(nil,
+			map[string]any{"device": map[string]any{"type": "string", "description": "its name, as the user says it (\"my ipad\"); not needed if there is only one"},
+				"orientation": orientationProp("default auto: test it", "auto")})},
+		{"list_devices", "The user's devices, and for each: whether the board's Bluetooth is connected to it (touch and keys) and whether its screen is mirroring to this computer. A device needs both.", schema(nil, map[string]any{})},
+		{"add_device", "Give a new device a name, once, or an old one another name. It must be mirroring and connected to the board's Bluetooth now: an error says what the user must do. Goes to the Home Screen and tests that touches arrive on the screen that is mirrored. Ask the user for the name if they gave none.", schema([]string{"name"},
+			map[string]any{"name": map[string]any{"type": "string", "description": "such as \"my ipad\""}})},
+		{"remove_device", "Forget a device's name. Only when the user asks.", schema([]string{"name"}, map[string]any{"name": map[string]any{"type": "string"}})},
+		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call connect.", schema([]string{"orientation"},
 			map[string]any{"orientation": orientationProp("")})},
 		{"screenshot", "The screen now, if it changed since your last picture. Every action returns a picture already, taken once the screen was at rest; use this only when something was still loading in it.", schema(nil, map[string]any{})},
 		{"zoom", "Part of your last full picture in full detail, to read small text (not the screen now: take a screenshot for that). Its pixels are not coordinates: keep using those of the full picture.", schema([]string{"x1", "y1", "x2", "y2"},
@@ -64,7 +69,6 @@ var (
 				"as":    map[string]any{"type": "string", "enum": []string{"sheet", "frame", "video"}, "description": "sheet: six frames in one picture (default); frame: the screen at at_ms, larger; video: makes an MP4 and returns its path"},
 				"at_ms": map[string]any{"type": "integer", "description": "with frame: ms after the action began"},
 				"files": map[string]any{"type": "boolean", "description": "also list the kept frames' files (default false)"}})},
-		{"device_info", "The state of the board, the iPad's Bluetooth (hid), mirroring and orientation, for finding a fault.", schema(nil, map[string]any{})},
 	}
 )
 
@@ -77,7 +81,6 @@ func orientationProp(note string, more ...string) map[string]any {
 }
 
 func schema(required []string, props map[string]any) map[string]any {
-	props["device"] = map[string]any{"type": "string", "description": "board id; only needed with several boards"}
 	if required == nil {
 		required = []string{}
 	}

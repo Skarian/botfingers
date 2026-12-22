@@ -105,7 +105,7 @@ func (c *Conn) setOrientation(name string) error {
 	}
 	if wide := landscape(f); wide != (turn%2 == 1) {
 		return &Problem{Code: "orientation_mismatch", What: fmt.Sprintf("The iPad's picture is %s now, so it can't be %s.", shapeName(wide), name),
-			Next: "Set the one that matches the picture, or ask the user to turn the iPad first (Rotation Lock off in Control Center). start_session finds it by itself."}
+			Next: "Set the one that matches the picture, or ask the user to turn the iPad first (Rotation Lock off in Control Center). connect finds it by itself."}
 	}
 	return c.setTurn(turn)
 }

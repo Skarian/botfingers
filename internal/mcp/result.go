@@ -87,7 +87,7 @@ func (s *Server) result(name string, raw json.RawMessage, files bool) map[string
 		}
 		if len(d.Action) > 0 {
 			line := fmt.Sprintf("#%s %s", d.Action, name)
-			if d.Message != "" && (name == "start_session" || name == "scroll_capture" || d.Held) {
+			if d.Message != "" && (name == "connect" || name == "add_device" || name == "scroll_capture" || d.Held) {
 				line += ": " + d.Message
 			}
 			if d.Changed != nil && !*d.Changed {

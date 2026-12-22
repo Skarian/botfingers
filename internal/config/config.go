@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -31,10 +32,21 @@ type Board struct {
 	Name string `json:"name,omitempty"`
 }
 
+// Device is an iPad or iPhone that the owner gave a name: how it shows on the screen's side and on the board's.
+type Device struct {
+	Name       string `json:"name"`
+	Model      string `json:"model,omitempty"`       // "iPad13,1"
+	ScreenName string `json:"screen_name,omitempty"` // the name it mirrors under
+	ScreenID   string `json:"screen_id,omitempty"`
+	Bluetooth  string `json:"bluetooth,omitempty"` // the address it paired with the board with
+	Board      string `json:"board"`               // the board's id
+}
+
 // Config is config.json. It holds the pairing keys.
 type Config struct {
 	ClientID string           `json:"client_id"`
 	Boards   map[string]Board `json:"boards"` // by board id (12 hex digits)
+	Devices  []Device         `json:"devices,omitempty"`
 	path     string
 	mu       sync.Mutex
 }
@@ -104,6 +116,21 @@ func (c *Config) SetKey(boardID, k []byte, name string) error {
 func (c *Config) Forget(id string) error {
 	c.mu.Lock()
 	delete(c.Boards, id)
+	c.mu.Unlock()
+	return c.save()
+}
+
+// List is the devices that have a name.
+func (c *Config) List() []Device {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.Devices)
+}
+
+// Update changes the devices.
+func (c *Config) Update(change func([]Device) []Device) error {
+	c.mu.Lock()
+	c.Devices = change(slices.Clone(c.Devices))
 	c.mu.Unlock()
 	return c.save()
 }

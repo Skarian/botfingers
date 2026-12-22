@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,6 +120,38 @@ func (r *Receiver) start() error {
 func Detached() *syscall.SysProcAttr {
 	const newProcessGroup, detachedProcess = 0x200, 0x8
 	return &syscall.SysProcAttr{CreationFlags: newProcessGroup | detachedProcess, HideWindow: true}
+}
+
+// Client is the device that mirrors.
+type Client struct {
+	Name  string `json:"name"`  // as its owner called it: "Ann's iPad"
+	Model string `json:"model"` // "iPad13,1"
+	ID    string `json:"id"`    // its address for this network, which iPadOS may change now and then; "": it gave none
+}
+
+var clientLine = regexp.MustCompile(`connection request from (.*) \(([^()]*)\) with deviceID = (.*)`)
+
+// Client is the last one that UxPlay let in (it says nothing of those that it turns away because another one is
+// mirroring), whether or not it still mirrors.
+func (r *Receiver) Client() Client {
+	b, err := os.ReadFile(r.log)
+	if err != nil {
+		return Client{}
+	}
+	return lastClient(string(b))
+}
+
+func lastClient(log string) Client {
+	all := clientLine.FindAllStringSubmatch(log, -1)
+	if len(all) == 0 {
+		return Client{}
+	}
+	m := all[len(all)-1]
+	c := Client{Name: m[1], Model: m[2], ID: strings.TrimSpace(m[3])}
+	if strings.HasPrefix(c.ID, "(") { // "(no DeviceID)"
+		c.ID = ""
+	}
+	return c
 }
 
 // Stop ends UxPlay, and with it the iPad's mirroring. Stop the daemon first: it would start it again.

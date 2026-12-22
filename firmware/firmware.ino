@@ -175,8 +175,8 @@ static const char *resetReason() {
 
 static String status() {
   char s[200];
-  snprintf(s, sizeof s, "{\"fw\":\"%s\",\"up\":%lu,\"rst\":\"%s\",\"hid\":\"%s\",\"mtu\":%u,\"heap\":%u}", FW_VERSION, millis(),
-           resetReason(), hid_ready() ? "ok" : "off", session_mtu(), (unsigned)ESP.getFreeHeap());
+  snprintf(s, sizeof s, "{\"fw\":\"%s\",\"up\":%lu,\"rst\":\"%s\",\"hid\":\"%s\",\"peer\":\"%s\",\"mtu\":%u,\"heap\":%u}", FW_VERSION, millis(),
+           resetReason(), hid_ready() ? "ok" : "off", hid_peer().c_str(), session_mtu(), (unsigned)ESP.getFreeHeap());
   return s;
 }
 

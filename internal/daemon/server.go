@@ -23,7 +23,7 @@ import (
 // Request is one command.
 type Request struct {
 	Cmd     string         `json:"cmd"`
-	Device  string         `json:"device,omitempty"` // the board's id, or its last 4 digits
+	Device  string         `json:"device,omitempty"` // a device's name, or a board's id or its last 4 digits
 	Pts     []float64      `json:"pts,omitempty"`    // x, y, ... in pixels of a picture of size Of
 	Of      []int          `json:"of,omitempty"`
 	Text    string         `json:"text,omitempty"`
@@ -54,14 +54,15 @@ type Server struct {
 	Idle      time.Duration // end after this long without requests (0: never)
 	ScanTime  time.Duration
 
-	mu     sync.Mutex
-	conns  map[string]*Conn
-	latest mirror.Frame // for a board that connects later
-	last   time.Time
-	active int
-	linkMu sync.Mutex // one scan or connect at a time
-	stop   chan struct{}
-	once   sync.Once
+	mu      sync.Mutex
+	conns   map[string]*Conn
+	current string       // the board of the device connected to last: requests that name none mean it
+	latest  mirror.Frame // for a board that connects later
+	last    time.Time
+	active  int
+	linkMu  sync.Mutex // one scan or connect at a time
+	stop    chan struct{}
+	once    sync.Once
 }
 
 // Listen opens the daemon's socket.
@@ -194,8 +195,13 @@ func (s *Server) run(ctx context.Context, req Request) (out any, c *Conn, err er
 		return map[string]string{"version": s.Version}, nil, nil
 	case "stop":
 		return map[string]string{"message": "daemon stopping"}, nil, nil
+	case "boards":
+		out, err = s.boards(ctx)
+		return out, nil, err
 	case "devices":
-		out, err = s.devices(ctx)
+		return s.devices(ctx), nil, nil
+	case "remove":
+		out, err = s.removeDevice(req.Text)
 		return out, nil, err
 	case "pair":
 		out, err = s.pair(ctx, req.Device)
@@ -207,8 +213,24 @@ func (s *Server) run(ctx context.Context, req Request) (out any, c *Conn, err er
 		out, err = s.recording(req)
 		return out, nil, err
 	}
-	if c, err = s.conn(ctx, req.Device); err != nil {
+	dev, on, err := s.which(req)
+	if err != nil {
 		return nil, nil, err
+	}
+	if c, err = s.conn(ctx, on); err != nil {
+		return nil, nil, err
+	}
+	switch req.Cmd {
+	case "info", "send", "boardlog":
+	case "start", "add":
+		c.setDevice(dev)
+		s.mu.Lock()
+		s.current = c.ID
+		s.mu.Unlock()
+	default:
+		if err := c.isOn(dev); err != nil {
+			return nil, c, err
+		}
 	}
 	switch req.Cmd {
 	case "info":
