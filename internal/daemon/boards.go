@@ -199,10 +199,13 @@ func (s *Server) open(ctx context.Context, f board.Found, sel string, l board.Li
 	}
 	s.mu.Lock()
 	c := s.conns[id]
-	if c == nil {
-		c = newConn(id, f.Name, s.Dir, s.Mirror)
-		if s.latest.Img != nil {
-			c.setFrame(s.latest.Img, s.latest.At)
+	first := c == nil
+	if first {
+		c = newConn(id, f.Name, s.Dir, s.Mirror, s.Cast)
+		for _, f := range s.latest {
+			if f.Img != nil {
+				c.show(f)
+			}
 		}
 		s.conns[id] = c
 	}
@@ -213,6 +216,16 @@ func (s *Server) open(ctx context.Context, f board.Found, sel string, l board.Li
 		return nil, fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
 	log.Printf("%s: connected (%s)", id, f.Name)
+	if first && c.onDevice() == nil { // after a restart: go on with the device the board is on
+		st := c.firstStatus()
+		slot, known := st["device"].(float64)
+		pairing, _ := st["pairing"].(float64)
+		for _, d := range s.Config.List() {
+			if known && pairing == 0 && d.Board == id && d.Slot == int(slot) {
+				c.setDevice(&d)
+			}
+		}
+	}
 	return c, nil
 }
 

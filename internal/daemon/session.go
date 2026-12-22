@@ -22,16 +22,14 @@ func (c *Conn) start(ctx context.Context, req Request) (string, error) {
 	if err := c.swap(ctx); err != nil {
 		return "", err
 	}
-	if d := c.onDevice(); d != nil && d.Model == android {
-		if err := c.bluetoothUp(); err != nil {
-			return "", err
-		}
-		return "", noAndroidScreen(d.Name)
-	}
 	if err := both(c.bluetoothUp(), c.screenUp(ctx)); err != nil {
 		return "", err
 	}
-	if req.Text != "" && req.Text != "auto" {
+	stay := req.Text != "" && req.Text != "auto"
+	if stay && c.isAndroid() {
+		return "touch was not tested", nil
+	}
+	if stay {
 		return "orientation set as asked; touch was not tested", c.setOrientation(req.Text)
 	}
 	then := func(act func() error) (image.Image, error) {
@@ -43,10 +41,30 @@ func (c *Conn) start(ctx context.Context, req Request) (string, error) {
 		}
 		return c.settledFrame(ctx)
 	}
-	home := func() error { return c.hand.Home(ctx) }
+	home := func() error { return c.home(ctx) }
 	before, err := then(home)
 	if err != nil {
 		return "", err
+	}
+	if c.isAndroid() { // a swipe up on the Home Screen opens the list of apps
+		n := 0
+		for range 2 { // in the first seconds of mirroring the picture can be late
+			after, err := then(func() error {
+				return c.hand.Swipe(ctx, touch.Point{X: 0.5, Y: 0.6}, touch.Point{X: 0.5, Y: 0.25}, 1, true, touch.Size{})
+			})
+			if err != nil {
+				return "", err
+			}
+			n = lookAt(before).diff(lookAt(after)) * 100 / (lookW * lookH)
+			before, err = then(home)
+			if err != nil {
+				return "", err
+			}
+			if n >= 5 {
+				return fmt.Sprintf("touch tested: a swipe up changed %d%% of the screen", n), nil
+			}
+		}
+		return "", androidTouchIgnored(fmt.Sprintf("a swipe up changed %d%% of the screen", n))
 	}
 	c.mu.Lock()
 	c.pad.shape = shapeOf(before)
@@ -224,11 +242,16 @@ func (c *Conn) ready(ctx context.Context, req *Request, isTouch bool) error {
 func (c *Conn) place(req *Request) error {
 	f := c.Frame()
 	if f == nil {
-		return noScreen(c.mirror)
+		return c.noScreen()
 	}
 	c.mu.Lock()
 	pad := c.pad
 	c.mu.Unlock()
+	if c.isAndroid() {
+		pts, err := onScreen(req.Pts, req.Of, f.Bounds())
+		req.Pts = pts
+		return err
+	}
 	if !pad.checked {
 		return &Problem{Code: "no_session", What: "It isn't known yet which way round the iPad is, so touches could land on the wrong side. Nothing was sent.",
 			Next: "Call connect (it goes to the Home Screen to test), or set_orientation if you know it and want to stay in this app."}

@@ -47,7 +47,8 @@ type Response struct {
 
 type Server struct {
 	Transport board.Transport
-	Mirror    *mirror.Receiver // nil: no screen (tests)
+	Mirror    *mirror.Receiver // the iPad's screen; nil: none (tests)
+	Cast      *mirror.Miracast // an Android device's
 	Config    *config.Config
 	Dir       string
 	Version   string
@@ -56,8 +57,8 @@ type Server struct {
 
 	mu      sync.Mutex
 	conns   map[string]*Conn
-	current string       // the board of the device connected to last: requests that name none mean it
-	latest  mirror.Frame // for a board that connects later
+	current string          // the board of the device connected to last: requests that name none mean it
+	latest  [2]mirror.Frame // for a board that connects later
 	last    time.Time
 	active  int
 	linkMu  sync.Mutex // one scan or connect at a time
@@ -85,6 +86,9 @@ func (s *Server) Serve(l net.Listener) error {
 		rec.to(newKeeper(s.Dir))
 		go s.Mirror.Run()
 		go s.Mirror.Watch(s.show)
+	}
+	if s.Cast != nil {
+		go s.Cast.Watch(s.show)
 	}
 	go func() {
 		<-s.stop
@@ -118,16 +122,18 @@ func (s *Server) closeAll() {
 	}
 }
 
-// show takes a frame from the iPad.
+// show takes a frame from a device. Only the screens that are in use are recorded: the iPad's until we know better.
 func (s *Server) show(f mirror.Frame) {
-	if f.New {
-		rec.add(f.JPEG, f.At, lookAt(f.Img))
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.latest = f
+	s.latest[kind(f.Android)] = f
+	used := len(s.conns) == 0 && !f.Android
 	for _, c := range s.conns {
-		c.setFrame(f.Img, f.At)
+		c.show(f)
+		used = used || c.isAndroid() == f.Android
+	}
+	if f.New && used {
+		rec.add(f.JPEG, f.At, lookAt(f.Img))
 	}
 }
 

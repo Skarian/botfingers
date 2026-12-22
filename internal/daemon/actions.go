@@ -26,13 +26,16 @@ func (c *Conn) act(ctx context.Context, req Request) error {
 	case "text":
 		return h.Type(ctx, req.Text)
 	case "keys":
-		return h.Key(ctx, strings.ToLower(req.Text))
+		if key := strings.ToLower(req.Text); key != "back" || !c.isAndroid() {
+			return h.Key(ctx, key)
+		}
+		return h.Media(ctx, touch.AndroidBack)
 	case "home":
-		return h.Home(ctx)
+		return c.home(ctx)
 	}
 	f := c.Frame()
 	if f == nil {
-		return noScreen(c.mirror)
+		return c.noScreen()
 	}
 	size := touch.Size{W: float64(f.Bounds().Dx()), H: float64(f.Bounds().Dy())}
 	pts := make([]touch.Point, len(req.Pts)/2)
@@ -65,6 +68,13 @@ func (c *Conn) act(ctx context.Context, req Request) error {
 		return h.Rotate(ctx, pts[0], req.Deg, req.Fingers, req.Ms, size)
 	}
 	return fmt.Errorf("unknown command %q", req.Cmd)
+}
+
+func (c *Conn) home(ctx context.Context) error {
+	if c.isAndroid() {
+		return c.hand.Media(ctx, touch.AndroidHome)
+	}
+	return c.hand.Media(ctx, touch.IPadHome)
 }
 
 const (

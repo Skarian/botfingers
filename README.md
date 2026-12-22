@@ -1,20 +1,22 @@
 # botfingers
 
-An agent on your Windows PC uses your iPad, with nothing installed on the iPad.
+An agent on your Windows PC uses your iPad or your Android phone, with nothing installed on them.
 
-- **Hands:** a small ESP32-S3 board is a Bluetooth touch screen and keyboard for the iPad. The PC tells it over Bluetooth
+- **Hands:** a small ESP32-S3 board is a Bluetooth touch screen and keyboard for the device. The PC tells it over Bluetooth
   what to do: tap, swipe, drag, pinch, type.
-- **Eyes:** the iPad mirrors its screen to the PC over AirPlay, received by [UxPlay](https://github.com/FDH2/UxPlay).
+- **Eyes:** the device mirrors its screen to the PC: an iPad over AirPlay, received by
+  [UxPlay](https://github.com/FDH2/UxPlay), an Android device over Miracast, received by Windows.
 - **Brain:** any agent that speaks MCP, such as Claude Code. It gets tools like `tap`, `swipe` and `type_text`, and each
   one answers with a picture of the screen.
 
-It is tested on an iPad Air 4 with iPadOS 27. An iPhone should work the same way, but nobody has tried it yet.
+It is tested on an iPad Air 4 with iPadOS 27 and a Galaxy S23+. An iPhone should work the same way, but nobody has tried it
+yet. An Android device must be able to mirror over Miracast, which Google's Pixels can't.
 
 ## What you need
 
 - Windows 11 with Bluetooth, [Go](https://go.dev/dl/) and [Git](https://git-scm.com/)
 - an ESP32-S3 board with 8 MB of flash and octal PSRAM, and a USB data cable
-- an iPad on the same Wi-Fi network as the PC
+- an iPad on the same Wi-Fi network as the PC, or an Android device with Miracast; for that the PC needs Wi-Fi turned on
 
 ## Set it up
 
@@ -35,6 +37,20 @@ On the iPad:
 2. **Settings > Accessibility > Zoom:** turn it on. iPadOS takes the board's touches only then. So that nothing looks
    zoomed, set Zoom Region to Full Screen Zoom, turn Show Controller off, and double-tap with three fingers if the
    picture is magnified.
+
+For an Android device, run this once on the PC:
+
+```
+.\botfingers setup android     # builds the receiver and starts it when you log in; asks for an administrator once
+```
+
+Then tell your agent "add my android phone". It lets the board pair with it and says what to tap: `botfingers` under
+Bluetooth, then `botfingers` under Smart View (or Cast) in the Quick Settings. It needs neither USB debugging nor Zoom. The
+first time, the phone asks for a PIN, which the agent tells you. Its screen is received only while you are logged in to
+Windows.
+
+If the picture comes seconds late or in blocks, the phone's radio is probably jumping between your Wi-Fi network and the
+mirroring. With a MediaTek Wi-Fi card in the PC, `setup android` prevents that by mirroring at 2.4 GHz.
 
 After that the board only needs power, from any USB charger near both.
 
@@ -75,7 +91,7 @@ internal/
   daemon/           the process that holds the connection: sessions, actions, pictures, recordings, playbooks
   touch/            gestures and keys, as commands to the board
   board/            the Bluetooth link to the board
-  mirror/           the iPad's screen, from UxPlay
+  mirror/           the screen: UxPlay for an iPad, a small Miracast receiver (miracast.cs) for Android
   config/           paired boards and settings
 firmware/           the board's program (Arduino)
 playbooks/          saved jobs

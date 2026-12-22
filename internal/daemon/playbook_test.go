@@ -12,7 +12,7 @@ import (
 // runScript on a screen where a tap left of x=500 fills in a block 350 ms later, and right of it does nothing.
 func runScript(t *testing.T, code string, args map[string]any) (map[string]any, []Request) {
 	t.Helper()
-	c := newConn("246f28aa6ad5", "botfingers 6AD5", t.TempDir(), nil)
+	c := newConn("246f28aa6ad5", "botfingers 6AD5", t.TempDir(), nil, nil)
 	c.frame = screen(1024, 712)
 	var sent []Request
 	blocks := []image.Rectangle{}

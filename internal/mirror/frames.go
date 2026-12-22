@@ -12,22 +12,25 @@ import (
 	"time"
 )
 
-// Frame is one picture from the iPad. A screen where nothing moves sends none.
+// Frame is one picture of a device's screen. A screen where nothing moves sends none.
 type Frame struct {
-	Img  *image.RGBA
-	JPEG []byte
-	New  bool // another picture than the last one
-	At   time.Time
+	Img     *image.RGBA
+	JPEG    []byte
+	New     bool // another picture than the last one
+	At      time.Time
+	Android bool // from Miracast, not from UxPlay
 }
 
 // Watch hands on every frame UxPlay writes, for ever.
-func (r *Receiver) Watch(show func(Frame)) {
+func (r *Receiver) Watch(show func(Frame)) { watch(r.frames, show) }
+
+func watch(dir string, show func(Frame)) {
 	var last string
 	var mod time.Time
 	var sum uint64
 	var f Frame
 	for ; ; time.Sleep(20 * time.Millisecond) {
-		name, at := newest(r.frames)
+		name, at := newest(dir)
 		if name == "" || name == last && at.Equal(mod) {
 			continue
 		}

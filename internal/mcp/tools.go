@@ -2,7 +2,7 @@ package mcp
 
 // What an agent reads: the instructions and the tools' descriptions. call.go turns a call into a request for the daemon.
 
-const instructions = "Drives the user's real iPads. When the user names one (\"my ipad\"), call connect with that name first: it checks the connections, finds which way round the iPad is and returns the screen. " +
+const instructions = "Drives the user's real iPads and Android devices. When the user names one (\"my ipad\"), call connect with that name first: it checks the connections, tests touch and returns the screen. " +
 	"Then loop: look at the last picture, do one action, look at the picture it returns (no separate screenshot needed). " +
 	"If the project you work in lists a playbook for the job, run it with run_playbook instead of doing its steps yourself. " +
 	"Coordinates are always pixels of the last full picture, x from its left and y from its top. " +
@@ -20,16 +20,16 @@ var (
 	fingersProp = map[string]any{"type": "integer", "description": "2 (default), 4 or 5"}
 
 	tools = []tool{
-		{"connect", "Connect to one of the user's devices by its name. Call this first, and again whenever an error or hint says so. Checks its Bluetooth, its screen mirroring and touch, and says exactly what the user must fix if one fails. It finds the orientation itself by going to the Home Screen and swiping Search open and closed. To stay in the app that is open, pass the orientation if you are sure of it (touch is then not tested). Returns the screen.", schema(nil,
+		{"connect", "Connect to one of the user's devices by its name. Call this first, and again whenever an error or hint says so. Checks its Bluetooth, its screen mirroring and touch, and says exactly what the user must fix if one fails. It goes to the Home Screen and swipes there to test touch, which also finds an iPad's orientation. To stay in the app that is open, pass the orientation if you are sure of it (touch is then not tested). Returns the screen.", schema(nil,
 			map[string]any{"device": map[string]any{"type": "string", "description": "its name, as the user says it (\"my ipad\"); not needed if there is only one"},
 				"orientation": orientationProp("default auto: test it", "auto")})},
 		{"list_devices", "The user's devices, and for each: whether the board's Bluetooth is connected to it (touch and keys) and whether its screen is mirroring to this computer. A device needs both.", schema(nil, map[string]any{})},
 		{"pair_device", "Let a new device pair with the board's Bluetooth: the board waits 3 minutes for it, and lets go of the device it is connected to now. Returns what the user must do. Only for a device that is not in list_devices.", schema(nil, map[string]any{})},
 		{"add_device", "Give a new device a name, once, or an old one another name. It must be mirroring and connected to the board's Bluetooth now: an error says what the user must do. Goes to the Home Screen and tests that touches arrive on the screen that is mirrored. Ask the user for the name if they gave none.", schema([]string{"name"},
 			map[string]any{"name": map[string]any{"type": "string", "description": "such as \"my ipad\""},
-				"android": map[string]any{"type": "boolean", "description": "true for an Android device: only its Bluetooth is checked, its screen can't be seen yet (default false)"}})},
+				"android": map[string]any{"type": "boolean", "description": "true for an Android device: a phone or tablet with Android (default false)"}})},
 		{"remove_device", "Forget a device; it must pair again to come back. Only when the user asks.", schema([]string{"name"}, map[string]any{"name": map[string]any{"type": "string"}})},
-		{"set_orientation", "Say which way round the iPad is, without leaving the app. Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call connect.", schema([]string{"orientation"},
+		{"set_orientation", "Say which way round the iPad is, without leaving the app (an Android device never needs it). Needed only when an error says the screen turned, or touches land on the opposite side. The picture shows portrait or landscape; plain or reversed only shows in where touches land: if one is wrong, use the other. Not sure: call connect.", schema([]string{"orientation"},
 			map[string]any{"orientation": orientationProp("")})},
 		{"screenshot", "The screen now, if it changed since your last picture. Every action returns a picture already, taken once the screen was at rest; use this only when something was still loading in it.", schema(nil, map[string]any{})},
 		{"zoom", "Part of your last full picture in full detail, to read small text (not the screen now: take a screenshot for that). Its pixels are not coordinates: keep using those of the full picture.", schema([]string{"x1", "y1", "x2", "y2"},
@@ -59,7 +59,7 @@ var (
 				"duration_ms": map[string]any{"type": "integer", "description": "default 600"}})},
 		{"type_text", "Type into the focused field (tap it first). ASCII only. Check the text on the picture: a web page can lose letters while it loads suggestions.",
 			schema([]string{"text"}, map[string]any{"text": map[string]any{"type": "string"}})},
-		{"press_key", "Press a key or combination: enter, esc, tab, backspace, space, up, down, left, right, cmd+a, shift+tab ...",
+		{"press_key", "Press a key or combination: enter, esc, tab, backspace, space, up, down, left, right, cmd+a (an iPad), ctrl+a (Android), shift+tab ... On Android, back goes back.",
 			schema([]string{"key"}, map[string]any{"key": map[string]any{"type": "string"}})},
 		{"press_home", "Go to the Home Screen. If the app was opened from the App Library it goes back there; press again for the Home Screen.", schema(nil, map[string]any{})},
 		{"run_playbook", "Run a playbook: a saved, tested script (.js) that does a whole job in one call. Use it for the jobs your project has one for; do everything else with the other tools. It stops where something goes wrong and says so. Returns a picture of the screen at its end. " +

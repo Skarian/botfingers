@@ -81,7 +81,15 @@ func (s *Server) which(req Request) (*config.Device, string, error) {
 	return nil, "", &Problem{Code: "several_devices", What: "There is more than one device.", Next: "Call connect with device, one of: " + names(all) + "."}
 }
 
-const android = "Android" // the Model of an Android device
+// android (under c.mu): the device we are connected to is one. Its screen comes from Miracast, and it needs neither Zoom nor
+// an orientation (fit).
+func (c *Conn) android() bool { return c.device != nil && c.device.Model == mirror.Android }
+
+func (c *Conn) isAndroid() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.android()
+}
 
 // swap changes the board to the device we want, and waits for it to come: it connects by itself when it sees the board.
 func (c *Conn) swap(ctx context.Context) error {
@@ -119,13 +127,22 @@ func (c *Conn) pairDevice(ctx context.Context) (any, error) {
 	c.setDevice(nil)
 	return map[string]string{"message": fmt.Sprintf("The board is ready to pair with a new device for 3 minutes.\nNEXT: Tell the user: on the new device open the Bluetooth settings, tap %q under the other or available devices, and Pair. "+
 		"An iPad or iPhone also needs Settings > Accessibility > Zoom turned on, and to mirror to this computer: Control Center > Screen Mirroring > %q. "+
+		"An Android device needs no Zoom, and mirrors with Smart View (Samsung) or Cast in its Quick Settings. "+
 		"When they say it is done, call add_device with the name they want for it. Without a new device the board goes back to the one before by itself.", c.Name, mirror.Name)}, nil
 }
 
 func (c *Conn) setDevice(d *config.Device) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	was := c.android()
 	c.device = d
+	if is := c.android(); is != was { // the other screen
+		c.frame, c.shown, c.seen, c.updated, c.pad.shape = nil, nil, nil, time.Time{}, 0
+		if f := c.latest[kind(is)]; f.Img != nil {
+			c.frame, c.updated, c.changed = f.Img, f.At, f.At
+			rec.add(f.JPEG, time.Now(), lookAt(f.Img))
+		}
+	}
 }
 
 func (c *Conn) onDevice() *config.Device {
@@ -148,17 +165,32 @@ func sameClient(d config.Device, cl mirror.Client) bool {
 }
 
 func (c *Conn) client() mirror.Client {
-	if c.mirror == nil {
-		return mirror.Client{}
+	switch {
+	case c.isAndroid() && c.cast != nil:
+		return c.cast.Client()
+	case !c.isAndroid() && c.airplay != nil:
+		return c.airplay.Client()
 	}
-	return c.mirror.Client()
+	return mirror.Client{}
+}
+
+// mirroring: a device is connected to the receiver that c watches, even if nothing on its screen moves.
+func (c *Conn) mirroring() bool {
+	if c.isAndroid() {
+		return c.cast != nil && c.cast.Connected()
+	}
+	return c.airplay != nil && c.airplay.Connected()
 }
 
 // rightScreen: the picture is that of the device we are connected to.
 func (c *Conn) rightScreen() error {
 	d, cl := c.onDevice(), c.client()
-	if d == nil || cl == (mirror.Client{}) || sameClient(*d, cl) {
+	if d == nil || d.ScreenName == "" || cl == (mirror.Client{}) || sameClient(*d, cl) {
 		return nil
+	}
+	if d.Model == mirror.Android {
+		return &Problem{Code: "other_device_mirroring", What: fmt.Sprintf("The screen that arrives is that of %q, not of %q.", cl.Name, d.Name),
+			Next: fmt.Sprintf("Tell the user: on %q open the Quick Settings, tap Smart View and disconnect. Then on %q: %s Then call connect.", cl.Name, d.Name, castSteps)}
 	}
 	return &Problem{Code: "other_device_mirroring", What: fmt.Sprintf("The screen that arrives is that of %q (%s), not of %q.", cl.Name, cl.Model, d.Name),
 		Next: fmt.Sprintf("Tell the user: on %q open Control Center, tap Screen Mirroring and Stop Mirroring. Then on %q open Control Center, tap Screen Mirroring and choose %q. Then call connect.", cl.Name, d.Name, mirror.Name)}
@@ -237,21 +269,16 @@ func (s *Server) addDevice(ctx context.Context, c *Conn, req Request) (string, e
 	if simple(name) == "" {
 		return "", &Problem{Code: "bad_request", What: "A device needs a name.", Next: `Ask the user what to call it, such as "my ipad".`}
 	}
-	var message string
-	var err error
 	if isAndroid {
-		c.firstStatus()
-		message, err = "Its Bluetooth is connected; its screen can't be seen yet.", c.bluetoothUp()
-	} else {
-		message, err = c.start(ctx, Request{})
+		slot, _ := c.firstStatus()["device"].(float64)
+		c.setDevice(&config.Device{Name: name, Model: mirror.Android, Board: c.ID, Slot: int(slot)})
 	}
+	message, err := c.start(ctx, Request{})
 	if err != nil {
+		c.setDevice(nil)
 		return "", err
 	}
 	now := c.describe(name)
-	if isAndroid {
-		now.Model, now.ScreenName, now.ScreenID = android, "", ""
-	}
 	same := func(d config.Device) bool {
 		return now.Bluetooth != "" && now.Bluetooth == d.Bluetooth || sameClient(d, mirror.Client{Name: now.ScreenName, Model: now.Model, ID: now.ScreenID})
 	}
@@ -291,15 +318,20 @@ type deviceInfo struct {
 // devices lists the devices with their two states, and what is in the way.
 func (s *Server) devices(ctx context.Context) map[string]any {
 	out, all := map[string]any{}, s.Config.List()
-	var cl mirror.Client
+	on := map[mirror.Client]bool{} // who mirrors, and whether we know them
 	if s.Mirror != nil && s.Mirror.Connected() {
-		cl = s.Mirror.Client()
+		on[s.Mirror.Client()] = false
 	}
-	list, known, dead := []deviceInfo{}, false, map[string]bool{}
+	if s.Cast != nil && s.Cast.Connected() {
+		on[s.Cast.Client()] = false
+	}
+	list, dead := []deviceInfo{}, map[string]bool{}
 	for _, d := range all {
 		i := deviceInfo{Name: d.Name, Model: d.Model, Bluetooth: "not connected", Screen: "not mirroring"}
-		if sameClient(d, cl) {
-			i.Screen, known = "mirroring", true
+		for cl := range on {
+			if sameClient(d, cl) {
+				i.Screen, on[cl] = "mirroring", true
+			}
 		}
 		var c *Conn
 		if !dead[d.Board] { // a board that is not there takes seconds to look for
@@ -316,10 +348,16 @@ func (s *Server) devices(ctx context.Context) map[string]any {
 		list = append(list, i)
 	}
 	out["devices"] = list
-	if cl != (mirror.Client{}) && !known {
-		out["mirroring_but_not_added"] = map[string]string{"name": cl.Name, "model": cl.Model}
+	strange := []map[string]string{}
+	for cl, known := range on {
+		if !known && cl != (mirror.Client{}) {
+			strange = append(strange, map[string]string{"name": cl.Name, "model": cl.Model})
+		}
 	}
-	if len(all) == 0 || out["mirroring_but_not_added"] != nil {
+	if len(strange) > 0 {
+		out["mirroring_but_not_added"] = strange
+	}
+	if len(all) == 0 || len(strange) > 0 {
 		out["next"] = "To add a device: it must mirror to this computer and be connected to the board's Bluetooth. If its Bluetooth is not, call pair_device first. Then ask the user what to call it, and call add_device."
 	}
 	return out

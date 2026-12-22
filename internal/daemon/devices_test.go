@@ -70,7 +70,7 @@ func TestDevices(t *testing.T) {
 	s.mu.Lock()
 	cn := s.conns["246f28aa6ad5"]
 	s.mu.Unlock()
-	cn.mirror = m
+	cn.airplay = m
 	b.Handle = func(cmd string) string { // a swipe opens Search, Home closes it
 		switch {
 		case strings.HasPrefix(cmd, "media 64"):
@@ -149,15 +149,47 @@ func TestSwap(t *testing.T) {
 	}
 	b.Status(`{"hid":"ok","peer":"bb02","device":1,"pairing":0}`)
 	time.Sleep(50 * time.Millisecond)
-	if r, _ := call(t, c, Request{Cmd: "add", Text: "my android phone", Args: map[string]any{"android": true}}); r.Status != "ok" && !strings.Contains(r.Error, "ipad_not_mirroring") {
+	cast := func(state string) {
+		os.MkdirAll(mirror.MiracastDir(s.Dir), 0o755)
+		if err := os.WriteFile(filepath.Join(mirror.MiracastDir(s.Dir), "state"), []byte(state+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	show := func(rs ...image.Rectangle) {
+		s.show(mirror.Frame{Img: screen(498, 1080, rs...), New: true, At: time.Now(), Android: true})
+	}
+	s.mu.Lock()
+	s.conns["246f28aa6ad5"].cast = mirror.NewMiracast(s.Dir)
+	s.mu.Unlock()
+	b.Handle = func(cmd string) string { // a swipe opens the list of apps, Home closes it
+		switch {
+		case cmd == "media 547":
+			show()
+		case strings.HasPrefix(cmd, "touch"):
+			show(image.Rect(0, 0, 498, 900))
+		}
+		return "ok"
+	}
+	add := Request{Cmd: "add", Text: "my android phone", Args: map[string]any{"android": true}}
+	for state, want := range map[string]string{"broken\tno Wi-Fi": "receiver_broken: ", "none": "android_not_mirroring: ", "pin\t1234\tBo": "pin_needed: "} {
+		cast(state)
+		if r, _ := call(t, c, add); !strings.HasPrefix(r.Error, want) {
+			t.Fatalf("%s: %+v", state, r)
+		}
+	}
+	cast("on\tBo's phone\t02:01")
+	show()
+	if r, _ := call(t, c, add); r.Status != "ok" {
 		t.Fatalf("%+v", r)
 	}
-	if d := find(s.Config.List(), "android phone"); d == nil || d.Slot != 1 || d.Bluetooth != "bb02" || d.Model != android {
+	if d := find(s.Config.List(), "android"); d == nil || *d != (config.Device{Name: "my android phone", Model: mirror.Android, ScreenName: "Bo's phone", ScreenID: "02:01", Bluetooth: "bb02", Board: "246f28aa6ad5", Slot: 1}) {
 		t.Fatalf("%+v", s.Config.List())
 	}
-	if r, _ := call(t, c, Request{Cmd: "start", Device: "my android phone"}); !strings.HasPrefix(r.Error, "no_android_screen: ") {
-		t.Fatalf("%+v", r)
+	b.Commands = nil
+	if r, _ := call(t, c, Request{Cmd: "tap", Pts: []float64{0, 540}, Of: []int{498, 1080}}); r.Status != "ok" || !strings.HasPrefix(b.Commands[0], "abs 12134 16384") {
+		t.Fatalf("a tap at the screen's left edge, 711 of 1920: %+v %v", r, b.Commands)
 	}
+	b.Commands = nil
 	b.Handle = func(cmd string) string {
 		if cmd == "device 0" {
 			go b.Status(`{"hid":"off","peer":"","device":0,"pairing":0}`)
@@ -167,7 +199,7 @@ func TestSwap(t *testing.T) {
 	if r, _ := call(t, c, Request{Cmd: "start", Device: "ipad"}); !strings.HasPrefix(r.Error, "ipad_bluetooth_off") {
 		t.Fatalf("%+v", r)
 	}
-	if got := strings.Join(b.Commands, ","); got != "ping,pair,device 0" {
+	if got := strings.Join(b.Commands, ","); got != "device 0" {
 		t.Errorf("board got %s", got)
 	}
 }

@@ -24,9 +24,10 @@ type Conn struct {
 	ID   string // 12 hex digits
 	Name string
 
-	dir    string
-	mirror *mirror.Receiver
-	hand   *touch.Hand
+	dir     string
+	airplay *mirror.Receiver // nil: none (tests)
+	cast    *mirror.Miracast
+	hand    *touch.Hand
 
 	keyMu   sync.Mutex // held across the gap and the send of key and type commands
 	lastKey time.Time  // when the board acknowledged the last one
@@ -45,7 +46,8 @@ type Conn struct {
 	updated time.Time     // when the last frame came
 	wake    chan struct{} // closed and replaced on every frame
 
-	device   *config.Device // which one it was connected to (devices.go)
+	device   *config.Device  // which one it was connected to (devices.go)
+	latest   [2]mirror.Frame // of the iPad and of the Android device: one of them is frame
 	pad      padState
 	began    time.Time     // when the last action began: what changed since is its doing
 	ended    time.Time     // when it ended
@@ -58,10 +60,11 @@ type Conn struct {
 	toldSame bool          // its last screenshot was answered with: nothing changed
 }
 
-func newConn(id, name, dir string, m *mirror.Receiver) *Conn {
-	c := &Conn{ID: id, Name: name, dir: dir, mirror: m, pending: map[string]chan string{}, status: map[string]any{}, wake: make(chan struct{})}
+func newConn(id, name, dir string, airplay *mirror.Receiver, cast *mirror.Miracast) *Conn {
+	c := &Conn{ID: id, Name: name, dir: dir, airplay: airplay, cast: cast, pending: map[string]chan string{}, status: map[string]any{}, wake: make(chan struct{})}
 	c.pad.load(dir)
 	c.hand = touch.New(c.command, c.turn)
+	c.hand.Fit = c.fit
 	return c
 }
 
@@ -229,7 +232,25 @@ func (c *Conn) info() map[string]any {
 	return st
 }
 
-// setFrame shows a new picture from the iPad. A clock's hand is no change.
+// show takes a new picture: it is the screen if it comes from the kind of device we are connected to.
+func (c *Conn) show(f mirror.Frame) {
+	c.mu.Lock()
+	c.latest[kind(f.Android)] = f
+	ours := f.Android == c.android()
+	c.mu.Unlock()
+	if ours {
+		c.setFrame(f.Img, f.At)
+	}
+}
+
+func kind(android bool) int {
+	if android {
+		return 1
+	}
+	return 0
+}
+
+// setFrame is the screen now. A clock's hand is no change.
 func (c *Conn) setFrame(img image.Image, at time.Time) {
 	l := lookAt(img)
 	c.mu.Lock()
@@ -254,10 +275,10 @@ func (c *Conn) live() bool {
 	c.mu.Lock()
 	seen, at := c.frame != nil, c.updated
 	c.mu.Unlock()
-	return seen && (time.Since(at) < 5*time.Second || c.mirror != nil && c.mirror.Connected())
+	return seen && (time.Since(at) < 5*time.Second || c.mirroring())
 }
 
-// screenUp waits for the iPad's screen; an error says why there is none.
+// screenUp waits for the device's screen; an error says why there is none.
 func (c *Conn) screenUp(ctx context.Context) error {
 	for end := time.Now().Add(5 * time.Second); c.Frame() == nil && time.Now().Before(end); {
 		c.mu.Lock()
@@ -271,7 +292,7 @@ func (c *Conn) screenUp(ctx context.Context) error {
 		}
 	}
 	if !c.live() {
-		return noScreen(c.mirror)
+		return c.noScreen()
 	}
 	return c.rightScreen()
 }

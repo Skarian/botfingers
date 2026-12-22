@@ -106,7 +106,7 @@ func TestOnScreen(t *testing.T) {
 // Touches go nowhere until the orientation is known, nor after the screen turned.
 func TestPlaceNeedsOrientation(t *testing.T) {
 	dir := t.TempDir()
-	c := newConn("246f28aa6ad5", "botfingers 6AD5", dir, nil)
+	c := newConn("246f28aa6ad5", "botfingers 6AD5", dir, nil, nil)
 	c.frame = screen(1554, 1080)
 	req := func() *Request { return &Request{Pts: []float64{1, 1}, Of: []int{1024, 712}} }
 	if err := c.place(req()); code(err) != "no_session" {

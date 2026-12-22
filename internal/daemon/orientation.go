@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Skarian/botfingers/internal/touch"
 )
 
 // Which way round the iPad is. The touch screen's axes stay on the iPad's portrait whichever way it lies, and the
@@ -72,13 +74,37 @@ func shapeName(wide bool) string {
 func (c *Conn) turn() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.android() {
+		return 0
+	}
 	return c.pad.turn(landscape(c.frame))
+}
+
+// fit turns a place on an Android screen into one on the touch screen. While it mirrors, Android lays the touch screen over
+// the whole 16:9 picture it sends, black bars included, whichever way round the device is (Galaxy S23+, 2026-12-22). The
+// device's screen is in the middle of that picture.
+func (c *Conn) fit(p touch.Point) touch.Point {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.android() || c.frame == nil {
+		return p
+	}
+	b := c.frame.Bounds()
+	if k := float64(b.Dx()) / float64(b.Dy()) / (16. / 9); k < 1 {
+		p.X = 0.5 + (p.X-0.5)*k
+	} else {
+		p.Y = 0.5 + (p.Y-0.5)/k
+	}
+	return p
 }
 
 func (c *Conn) orientation() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	wide := landscape(c.frame)
+	if c.android() {
+		return shapeName(wide)
+	}
 	name := orientations[c.pad.turn(wide)]
 	if !c.pad.checked || c.pad.landscape != wide {
 		name += " (not checked)"
@@ -95,13 +121,16 @@ func (c *Conn) setTurn(turn int) error {
 
 // setOrientation takes one of orientations; the picture's shape must agree.
 func (c *Conn) setOrientation(name string) error {
+	if c.isAndroid() {
+		return &Problem{Code: "not_needed", What: "An Android device needs no orientation: touches land where they should whichever way round it is.", Next: "Go on with the last picture."}
+	}
 	turn := slices.Index(orientations, name)
 	if turn < 0 {
 		return &Problem{Code: "bad_request", What: fmt.Sprintf("There is no orientation %q.", name), Next: "Use one of: " + strings.Join(orientations, ", ") + "."}
 	}
 	f := c.Frame()
 	if f == nil {
-		return noScreen(c.mirror)
+		return c.noScreen()
 	}
 	if wide := landscape(f); wide != (turn%2 == 1) {
 		return &Problem{Code: "orientation_mismatch", What: fmt.Sprintf("The iPad's picture is %s now, so it can't be %s.", shapeName(wide), name),

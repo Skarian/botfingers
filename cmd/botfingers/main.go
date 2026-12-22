@@ -22,10 +22,11 @@ import (
 	"github.com/Skarian/botfingers/internal/mirror"
 )
 
-const help = `botfingers: an agent on this computer uses an iPad.
+const help = `botfingers: an agent on this computer uses an iPad or an Android device.
 
 Set up:
   botfingers setup              build UxPlay, which receives the iPad's screen, and let it through the firewall
+  botfingers setup android      build the receiver of an Android device's screen, and start it with Windows
   botfingers setup firmware     flash the board and set it up (inside the botfingers repository)
   botfingers pair | unpair      pair this computer with the board, within 3 minutes of plugging the board in
 
@@ -90,6 +91,8 @@ func run(args []string) error {
 	switch cmd := strings.Join(append([]string{args[0]}, words...), " "); {
 	case cmd == "setup":
 		return setup(home, client)
+	case cmd == "setup android":
+		return setupAndroid(home)
 	case cmd == "setup firmware":
 		return setupFirmware(home, client)
 	case cmd == "devices", cmd == "boards", cmd == "pair", cmd == "unpair":
@@ -180,7 +183,7 @@ func runDaemon(home string) error {
 	}
 	defer os.Remove(daemon.SocketPath(home))
 	log.Printf("botfingers %s: the daemon starts", version())
-	return (&daemon.Server{Transport: &board.BLE{}, Mirror: mirror.New(home), Config: cfg, Dir: home, Version: version(), Idle: 10 * time.Minute}).Serve(l)
+	return (&daemon.Server{Transport: &board.BLE{}, Mirror: mirror.New(home), Cast: mirror.NewMiracast(home), Config: cfg, Dir: home, Version: version(), Idle: 10 * time.Minute}).Serve(l)
 }
 
 // serveParent runs the server as a child (reload.go), and ends UxPlay with it when the service is stopped.

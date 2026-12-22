@@ -29,6 +29,11 @@ func (p *Problem) Error() string {
 }
 
 func noHID(c *Conn) *Problem {
+	if c.isAndroid() {
+		return &Problem{Code: "android_bluetooth_off",
+			What: fmt.Sprintf("This computer reaches the board, but the Android device is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", c.Name),
+			Next: fmt.Sprintf("Tell the user: on it open Settings > Connections > Bluetooth (or Connected devices), turn Bluetooth on and tap %q. When they say it is connected, call connect.", c.Name)}
+	}
 	return &Problem{Code: "ipad_bluetooth_off",
 		What: fmt.Sprintf("This computer reaches the board, but the iPad is not connected to the board's Bluetooth (%q), so no touch or key can arrive.", c.Name),
 		Next: fmt.Sprintf("Tell the user: on the iPad open Settings > Bluetooth, turn Bluetooth on and tap %q under My Devices. "+
@@ -36,9 +41,35 @@ func noHID(c *Conn) *Problem {
 			"When they say it is connected, call connect.", c.Name, c.Name)}
 }
 
-func noAndroidScreen(name string) *Problem {
-	return &Problem{Code: "no_android_screen", What: fmt.Sprintf("The board's Bluetooth is connected to %q, but botfingers can't see an Android screen yet.", name),
-		Next: "Tell the user that this is not built yet. Nothing can be done on that device until then."}
+// castSteps is how an Android device mirrors.
+const castSteps = "swipe down from the top with two fingers to open the Quick Settings, tap Smart View (on a Samsung; others call it Cast or Screen cast), choose \"" + mirror.Name + "\" and tap Start now."
+
+func (c *Conn) noScreen() *Problem {
+	if !c.isAndroid() {
+		return noScreen(c.airplay)
+	}
+	if c.cast == nil || c.cast.Failed() != nil {
+		p := &Problem{Code: "receiver_broken", What: "The program on this computer that receives an Android screen can't do so now.",
+			Next: "The fault is on this computer, not on the device. It works only while the user is logged in to Windows, and needs Wi-Fi turned on there (a network cable alone won't do). " +
+				"If that is so, run `botfingers setup android`, then call connect. If the same comes back, stop and give the user this whole message."}
+		if c.cast != nil {
+			p.Detail = c.cast.Failed().Error()
+		}
+		return p
+	}
+	if pin := c.cast.PIN(); pin != "" {
+		return &Problem{Code: "pin_needed", What: "The device asks for a PIN before it mirrors, as it is new to this computer.",
+			Next: fmt.Sprintf("Tell the user: type the PIN %s on the device. Then call connect.", pin)}
+	}
+	return &Problem{Code: "android_not_mirroring", What: "No picture is coming from the Android device.",
+		Next: "Tell the user: unlock it, " + castSteps + " It may ask for a PIN the first time: call connect while it does, to get it. Then call connect."}
+}
+
+func androidTouchIgnored(detail string) *Problem {
+	return &Problem{Code: "touch_ignored", What: "The device is connected, but a swipe up on its Home Screen, which should open the list of apps, changed nothing.",
+		Next: "Take a screenshot. If it is locked or shows a question, ask the user to deal with that. If the Home Screen has no list of apps to swipe up to, " +
+			"call connect with an orientation (any): touch is then not tested. Otherwise ask the user to turn its Bluetooth off and on.",
+		Detail: detail}
 }
 
 func noScreen(m *mirror.Receiver) *Problem {
@@ -114,7 +145,7 @@ func (s *Server) explain(err error, c *Conn, cmd string) error {
 	} else {
 		st, age := c.Status()
 		up, _ := st["up"].(float64)
-		parts = append(parts, fmt.Sprintf("board %s firmware %v, up %.0f s, status %.1f s old, iPad Bluetooth %v",
+		parts = append(parts, fmt.Sprintf("board %s firmware %v, up %.0f s, status %.1f s old, its device's Bluetooth %v",
 			c.ID, st["fw"], up/1000, age.Seconds(), st["hid"]))
 		c.mu.Lock()
 		f, at := c.frame, c.updated

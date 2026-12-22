@@ -53,7 +53,12 @@ func (h *Hand) Type(ctx context.Context, text string) error {
 // Key presses a key or a combination such as cmd+a.
 func (h *Hand) Key(ctx context.Context, combo string) error { return h.send(ctx, "key %s", combo) }
 
-// Home presses the Home key. On the Home Screen already it changes nothing.
-func (h *Hand) Home(ctx context.Context) error {
-	return h.send(ctx, "media 64") // the consumer key Menu: over Bluetooth iPadOS ignores the one named Home
-}
+// Consumer keys (HID usage page 0C).
+const (
+	IPadHome    = 64 // Menu: over Bluetooth iPadOS ignores the one named Home
+	AndroidHome = 547
+	AndroidBack = 548
+)
+
+// Media presses a consumer key. Home on the Home Screen already changes nothing.
+func (h *Hand) Media(ctx context.Context, key int) error { return h.send(ctx, "media %d", key) }

@@ -18,6 +18,7 @@ type Point struct{ X, Y float64 }
 type Hand struct {
 	Send  func(ctx context.Context, line string) error // one command to the board
 	Turn  func() int                                   // quarter turns of the screen from the iPad's portrait
+	Fit   func(Point) Point                            // where the touch screen has a place of the screen; nil: the same
 	Sleep func(ctx context.Context, d time.Duration) error
 
 	held *Point // where a drag left the finger down, nil: up
@@ -47,6 +48,9 @@ const full = 32767 // the touch screen's far edge
 // place is a point in the touch screen's own coordinates: iPadOS keeps its axes on the portrait display, so a point on
 // a turned screen is turned back first.
 func (h *Hand) place(p Point) (x, y int) {
+	if h.Fit != nil {
+		p = h.Fit(p)
+	}
 	switch h.Turn() & 3 {
 	case 1:
 		p = Point{1 - p.Y, p.X}
