@@ -17,6 +17,7 @@ mirroring: those are what the tools and this benchmark stand on, and a fault aft
 fault of ours (a Home Screen stuck after its badge switch was flipped, 2026-12-21). What a task makes, it deletes again,
 and only that: {tag} in a task becomes a name of its own for each attempt, bb and six digits, so that what a failed
 attempt leaves behind is easy to find and never in the way of the next. Never edit what the owner made.
+A person who has never seen the task must be able to do it from its text alone.
 """
 import argparse, base64, collections, datetime, io, json, os, pathlib, random, re, statistics, subprocess, sys, tempfile, time
 
