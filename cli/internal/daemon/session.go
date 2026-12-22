@@ -137,6 +137,11 @@ func (s *Server) start(ctx context.Context, c *Conn, req Request) (string, error
 	if err != nil {
 		return "", err
 	}
+	c.mu.Lock()
+	if at := c.updated; at.Before(c.actBegan) {
+		saw = append(saw, fmt.Sprintf("no new frame for %.0f s: if the user sees the iPad's screen differ from your picture, mirroring is frozen and must be stopped and started again", time.Since(at).Seconds()))
+	}
+	c.mu.Unlock()
 	return "", touchIgnored(strings.Join(saw, ", "))
 }
 
@@ -274,7 +279,11 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 			}
 		}
 		if err != nil {
-			return explained(fail(err))
+			p := *problem(err)
+			if !strings.Contains(p.What, "Nothing was sent") {
+				p.What += " Nothing was sent."
+			}
+			return explained(fail(&p))
 		}
 	}
 	before := c.Frame()

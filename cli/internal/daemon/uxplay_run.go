@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -99,6 +101,40 @@ func runUxPlay(exe, dir string) {
 		}
 		log.Print("uxplay: it stopped at once, starting it again")
 	}
+}
+
+var uxplayLink struct {
+	sync.Mutex
+	at time.Time
+	up bool
+}
+
+// uxplayConnected: whether an iPad has a connection open to UxPlay (netstat, asked at most every 2 s).
+func uxplayConnected() bool {
+	pid := uxplayRunning(os.Getenv("ESP32AGENT_UXPLAY_EXE"))
+	if pid == 0 {
+		return false
+	}
+	uxplayLink.Lock()
+	defer uxplayLink.Unlock()
+	if time.Since(uxplayLink.at) > 2*time.Second {
+		out, err := exec.Command("netstat", "-ano", "-p", "TCP").Output()
+		if err != nil {
+			log.Printf("uxplay: netstat: %v", err)
+		}
+		uxplayLink.at, uxplayLink.up = time.Now(), hasConnection(string(out), int(pid))
+	}
+	return uxplayLink.up
+}
+
+// hasConnection reads Windows' netstat -ano: proto, local, remote, state, pid.
+func hasConnection(netstat string, pid int) bool {
+	for _, line := range strings.Split(netstat, "\n") {
+		if f := strings.Fields(line); len(f) == 5 && f[3] == "ESTABLISHED" && f[4] == strconv.Itoa(pid) {
+			return true
+		}
+	}
+	return false
 }
 
 // uxplayErr is the error for no screen: UxPlay could not run, or no iPad is mirroring to it.

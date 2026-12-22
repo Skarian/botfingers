@@ -29,11 +29,13 @@ func uxplay() bool { return os.Getenv("ESP32AGENT_SCREEN") == "uxplay" }
 var errUxPlay = errors.New("no screen from UxPlay: on the iPad open Control Center, tap Screen Mirroring and " +
 	"choose botfingers (UxPlay on this computer)")
 
-// uxplayLive: UxPlay sent a frame lately (AirPlay sends a still screen too, several times a second).
+// uxplayLive: UxPlay sent a frame lately, or an iPad is still connected to it: a screen where nothing moves sends no
+// frames at all (a web page, 40 s; 2026-12-21), and the last one is how it looks.
 func (c *Conn) uxplayLive() bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.frame != nil && time.Since(c.updated) < 5*time.Second
+	seen, at := c.frame != nil, c.updated
+	c.mu.Unlock()
+	return seen && (time.Since(at) < 5*time.Second || uxplayConnected())
 }
 
 func (c *Conn) watchUxPlay(configDir string) {

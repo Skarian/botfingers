@@ -175,6 +175,13 @@ func TestRecorder(t *testing.T) {
 	}
 }
 
+func TestHasConnection(t *testing.T) {
+	const out = "  TCP    0.0.0.0:53383   0.0.0.0:0   LISTENING   64624\r\n  TCP    10.0.0.2:53383   10.0.0.3:50766   ESTABLISHED   64624\r\n"
+	if !hasConnection(out, 64624) || hasConnection(out, 6462) || hasConnection(out[:60], 64624) {
+		t.Error("netstat misread")
+	}
+}
+
 func TestSpread(t *testing.T) {
 	var fs []savedFrame
 	for i := range 20 {

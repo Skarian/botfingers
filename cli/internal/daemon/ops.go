@@ -108,11 +108,11 @@ func (s *Server) frame(ctx context.Context, c *Conn) (image.Image, error) {
 	c.mu.Unlock()
 	if acted.After(shot) {
 		if ipad() { // botfingers
-			c.settledIPad(ctx)
+			c.settledIPad(ctx) // no wait for a fresh frame: a screen that didn't change sends none
 		} else {
 			c.Settled(ctx, 500*time.Millisecond, 300*time.Millisecond, 3*time.Second)
+			c.Fresh(ctx, acted, 1500*time.Millisecond)
 		}
-		c.Fresh(ctx, acted, 1500*time.Millisecond)
 	}
 	c.mu.Lock()
 	c.lastShot = time.Now()
