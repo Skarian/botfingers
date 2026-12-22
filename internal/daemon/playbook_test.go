@@ -119,6 +119,9 @@ func TestSmallChanges(t *testing.T) {
 	if !sameScreen(blank, screen(1554, 1080)) || sameScreen(blank, tick) {
 		t.Error("sameScreen misses a ticked box, or sees one where none is")
 	}
+	if m := marks(blank, tick); m.Min.X < 386 || m.Min.Y < 286 || m.Max.X > 415 || m.Max.Y > 315 {
+		t.Errorf("the ticked box is at %v", m)
+	}
 }
 
 func TestTouchForAnOldPicture(t *testing.T) {

@@ -160,7 +160,14 @@ func (s *Server) action(ctx context.Context, c *Conn, req Request) (out map[stri
 	} else if before != nil && !connects {
 		did := didChange(before, c.Frame(), req)
 		a.Changed, out["changed"] = &did, did
-		if isTouch && req.Cmd != "lift" {
+		now := c.Frame()
+		if !did && now.Bounds() == before.Bounds() && !marks(before, now).Empty() {
+			// it may be a digit that the touch typed, or a clock: neither a success nor a miss
+			delete(out, "changed")
+			m, k := marks(before, now), min(1, shotMax/float64(max(now.Bounds().Dx(), now.Bounds().Dy())))
+			out["hint"] = fmt.Sprintf("Only something small changed, between %.0f, %.0f and %.0f, %.0f. If that is what you wanted (a digit, a tick), go on. If it is just a clock or a cursor, the action did nothing.",
+				float64(m.Min.X)*k, float64(m.Min.Y)*k, float64(m.Max.X)*k, float64(m.Max.Y)*k)
+		} else if isTouch && req.Cmd != "lift" {
 			if hint := missHint(c.missed(did), req.Cmd); hint != "" {
 				out["hint"] = hint
 			}

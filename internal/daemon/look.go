@@ -128,20 +128,24 @@ func sameScreen(a, b image.Image) bool {
 	if a == nil || b == nil || a.Bounds() != b.Bounds() {
 		return false
 	}
-	if a == b {
-		return true
-	}
+	return a == b || marks(a, b).Empty()
+}
+
+// marks is the part of the screen where a and b differ, empty if they are the same but for noise.
+func marks(a, b image.Image) (r image.Rectangle) {
 	n := 0
 	for y := a.Bounds().Min.Y; y < a.Bounds().Max.Y; y += 4 {
 		for x := a.Bounds().Min.X; x < a.Bounds().Max.X; x += 4 {
 			if d := brightness(a, x, y) - brightness(b, x, y); d > 12 || d < -12 {
-				if n++; n > 4 {
-					return false
-				}
+				n++
+				r = r.Union(image.Rect(x, y, x+4, y+4))
 			}
 		}
 	}
-	return true
+	if n <= 4 {
+		return image.Rectangle{}
+	}
+	return r
 }
 
 // movedOn: whether another screen came under the finger after the agent's last picture was taken. Calendar pauses for
