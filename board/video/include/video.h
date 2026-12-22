@@ -25,10 +25,3 @@ bool dec_size(size_t *width, size_t *height);
 // The last picture as a JPEG, all of it. A device whose shape is not the picture's has black beside it; that is left in,
 // because dark content looks the same. The length, or 0 if one of its halves does not fit into half of `out`.
 size_t dec_jpeg(int quality, uint8_t *out, size_t len);
-
-// Whether the screen has clearly changed since the call that last said so. `memory` is 2 * LOOK bytes, kept from call to call.
-#define LOOK (160 * 120)
-bool dec_moved(uint8_t *memory);
-// Has the screen answered an action that lasted from `began` to `ended`, if it last changed at `changed` (all in ms)?
-// 0: wait on, 1: it is at rest, 2: it moves on and on.
-int look_wait(int64_t now, int64_t began, int64_t ended, int64_t changed);

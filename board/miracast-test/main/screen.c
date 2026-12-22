@@ -27,9 +27,6 @@ static QueueHandle_t waiting;
 static SemaphoreHandle_t picture;   // held while the picture changes or is read
 static atomic_bool want_key;
 static atomic_bool broken;      // the picture is not up to date until the next good one
-static atomic_bool watching;
-static atomic_llong changed_at; // while watching: when the picture came that last clearly changed it
-static uint8_t *looks;
 static atomic_uint came, done;  // pictures so far: received, and through the decoder
 
 uint8_t *video_room(size_t *len) {
@@ -88,7 +85,6 @@ static void decode(void *arg) {
                 if (r == 1) {
                     size_t changed = dec_changed();
                     touched += changed;
-                    if (watching && changed && dec_moved(looks)) changed_at = u.came;
                     broken = false;
                 }
                 xSemaphoreGive(picture);
@@ -129,27 +125,9 @@ bool screen_size(size_t *width, size_t *height) {
     return ok;
 }
 
-void screen_watch(bool on) {
-    watching = false;
-    if (!on) return;
-    xSemaphoreTake(picture, portMAX_DELAY);
-    dec_moved(looks);
-    changed_at = 0;
-    watching = true;
-    xSemaphoreGive(picture);
-}
-
-bool screen_settle(int64_t began, int64_t ended) {
-    for (;; vTaskDelay(pdMS_TO_TICKS(20))) {
-        int64_t now = esp_timer_get_time();
-        int r = look_wait(now / 1000, began / 1000, ended / 1000, changed_at / 1000);
-        if (r == 1 && (broken || uxQueueMessagesWaiting(waiting) > 2) && now - ended < 3000000) continue; // pictures are missing
-        if (!r) continue;
-        // It moves on and on: at least show it as it is now, not as it was before what still waits.
-        for (unsigned last = came; r == 2 && (int)(last - done) > 0 && esp_timer_get_time() - now < 3000000;) vTaskDelay(pdMS_TO_TICKS(20));
-        watching = false;
-        return r == 1;
-    }
+void screen_catch_up(void) {
+    int64_t t = esp_timer_get_time();
+    for (unsigned last = came; ((int)(last - done) > 0 || broken) && esp_timer_get_time() - t < 3000000;) vTaskDelay(pdMS_TO_TICKS(10));
 }
 
 const uint8_t *screen_jpeg(size_t *size) {
@@ -185,8 +163,7 @@ void screen_send(void) {
 void screen_start(void) {
     ring = heap_caps_aligned_alloc(64, RING, MALLOC_CAP_SPIRAM);
     uint8_t *a = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM), *b = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM);
-    looks = heap_caps_calloc(2, LOOK, MALLOC_CAP_SPIRAM);
-    configASSERT(ring && a && b && looks);
+    configASSERT(ring && a && b);
     dec_new(a, b, PICTURE);
     waiting = xQueueCreate(128, sizeof(unit_t));
     picture = xSemaphoreCreateMutex();

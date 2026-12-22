@@ -98,26 +98,4 @@ pub unsafe extern "C" fn dec_jpeg(quality: i32, out: *mut u8, len: usize) -> usi
     jpeg::encode(p, s.width / 16, jpeg::Area { x: 0, y: 0, width, height }, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
 }
 
-/// Works in `memory`, of 2 * LOOK bytes.
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".cold"]
-pub unsafe extern "C" fn dec_moved(memory: *mut u8) -> bool {
-    let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    let ((p, s), size) = (dec.picture(), dec.visible());
-    let [seen, room] = &mut *(memory as *mut [[u8; look::POINTS]; 2]);
-    size.width > 0 && look::moved(p, s.width / 16, (size.width, size.height), seen, room)
-}
-
-#[no_mangle]
-#[link_section = ".cold"]
-pub extern "C" fn look_wait(now: i64, began: i64, ended: i64, changed: i64) -> i32 {
-    match look::wait(now, began, ended, changed) {
-        look::Wait::Longer => 0,
-        look::Wait::Rest => 1,
-        look::Wait::Restless => 2,
-    }
-}
-const _: () = assert!(look::POINTS == 160 * 120); // LOOK in video.h
-
 mod touch;

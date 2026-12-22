@@ -134,25 +134,19 @@ static esp_err_t send_picture(httpd_req_t *r) {
 
 static esp_err_t picture(httpd_req_t *r) { return allowed(r) ? send_picture(r) : ESP_OK; }
 
-// Does an action, such as "tap 100 200" (board/hands). The answer is the picture once the screen is at rest again.
+// Does an action, such as "tap 100 200" (board/hands). The answer is the picture a moment later. A Galaxy S23+ had finished
+// its animation by then after 146 of 154 actions (2026-12-22); if not, the agent can look again.
+#define ANSWER_MS 1000
 static esp_err_t act(httpd_req_t *r) {
     if (!allowed(r)) return ESP_OK;
     char line[300];
     int n = r->content_len < sizeof line ? httpd_req_recv(r, line, r->content_len) : 0;
     if (n <= 0) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "no action");
     line[n] = 0;
-    screen_watch(true);
-    int64_t began = esp_timer_get_time();
     const char *wrong = touch_do(line);
-    int64_t ended = esp_timer_get_time();
-    if (wrong) {
-        screen_watch(false);
-        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
-    }
-    bool rest = screen_settle(began, ended);
-    ESP_LOGI(TAG, "an action of %d ms, %s %d ms later", (int)((ended - began) / 1000), rest ? "at rest" : "still moving",
-             (int)((esp_timer_get_time() - ended) / 1000));
-    httpd_resp_set_hdr(r, "X-Screen", rest ? "at rest" : "still moving");
+    if (wrong) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
+    vTaskDelay(pdMS_TO_TICKS(ANSWER_MS));
+    screen_catch_up();
     return send_picture(r);
 }
 
