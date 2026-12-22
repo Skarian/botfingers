@@ -3,8 +3,10 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/onehumanbeing/esp32-iphone-agent/cli/internal/daemon"
@@ -75,6 +77,42 @@ func orientationProp(note string, more ...string) map[string]any {
 	return p
 }
 
+// notNumber finds an argument that the schema wants as a number and that is none, and turns "440" into 440.
+func notNumber(props, args map[string]any) (string, any) {
+	number := func(v any) (float64, bool) {
+		if t, ok := v.(string); ok {
+			n, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+			return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
+		}
+		n, ok := v.(float64)
+		return n, ok
+	}
+	for k, v := range args {
+		p, _ := props[k].(map[string]any)
+		switch p["type"] {
+		case "number", "integer":
+			n, ok := number(v)
+			if !ok {
+				return k, v
+			}
+			args[k] = n
+		case "array":
+			list, ok := v.([]any)
+			if !ok {
+				return k, v
+			}
+			for i := range list {
+				n, ok := number(list[i])
+				if !ok {
+					return k, list[i]
+				}
+				list[i] = n
+			}
+		}
+	}
+	return "", nil
+}
+
 func (a *App) callIPad(name string, args map[string]any) map[string]any {
 	f := func(k string) float64 { v, _ := args[k].(float64); return v }
 	s := func(k string) string { v, _ := args[k].(string); return v }
@@ -88,15 +126,20 @@ func (a *App) callIPad(name string, args map[string]any) map[string]any {
 		}
 	}
 	var need []string
+	var props map[string]any
 	for _, t := range ipadTools {
 		if t.Name == name {
 			need, _ = t.InputSchema["required"].([]string)
+			props, _ = t.InputSchema["properties"].(map[string]any)
 		}
 	}
 	for _, k := range need { // a missing x would be a tap at the edge
 		if _, given := args[k]; !given {
 			return textResult(fmt.Sprintf("bad_request: %s needs %s. Nothing was sent.\nNEXT: Call it again with %s.", name, k, strings.Join(need, ", ")), true)
 		}
+	}
+	if k, v := notNumber(props, args); k != "" { // a word would count as 0: a tap in the corner
+		return textResult(fmt.Sprintf("bad_request: %s must be a number, not %v. Nothing was sent.\nNEXT: Call %s again with a number, in pixels of the last full picture if it is a place.", k, v, name), true)
 	}
 	req.Ms, req.Count, req.Fingers = int(f("duration_ms")), int(f("count")), int(f("fingers"))
 	switch name {
