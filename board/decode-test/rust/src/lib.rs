@@ -46,3 +46,12 @@ pub unsafe extern "C" fn dec_picture(len: *mut usize, changed: *mut usize) -> *c
     *len = p.len();
     p.as_ptr()
 }
+
+/// The last picture, or the part of it from (x, y), as a JPEG. Returns its length, 0 if it does not fit.
+#[no_mangle]
+pub unsafe extern "C" fn dec_jpeg(x: usize, y: usize, width: usize, height: usize, quality: i32, out: *mut u8, len: usize) -> usize {
+    let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
+    let (p, s) = dec.picture();
+    let area = jpeg::Area { x, y, width, height };
+    jpeg::encode(p, s.width / 16, area, quality, core::slice::from_raw_parts_mut(out, len)).unwrap_or(0)
+}

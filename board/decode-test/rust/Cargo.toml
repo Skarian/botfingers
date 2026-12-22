@@ -8,6 +8,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 h264 = { path = "../../h264" }
+jpeg = { path = "../../jpeg" }
 
 [profile.release]
 opt-level = 3

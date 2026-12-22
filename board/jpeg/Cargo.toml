@@ -1,0 +1,11 @@
+[package]
+name = "jpeg"
+version = "0.1.0"
+edition = "2021"
+description = "Small JPEG encoder for the pictures of the h264 crate"
+
+[dev-dependencies]
+h264 = { path = "../h264" }
+
+[profile.release]
+debug = true

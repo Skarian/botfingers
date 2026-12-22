@@ -15,6 +15,7 @@
 void dec_new(uint8_t *a, uint8_t *b, size_t len);
 int dec_frame(uint8_t *data, size_t len);
 const uint8_t *dec_picture(size_t *len, size_t *changed);
+size_t dec_jpeg(size_t x, size_t y, size_t width, size_t height, int quality, uint8_t *out, size_t len);
 
 extern const uint8_t clip_start[] asm("_binary_clip_h264_start");
 extern const uint8_t clip_end[] asm("_binary_clip_h264_end");
@@ -100,6 +101,11 @@ static void run(void *arg)
             printf("frame %d: %d\n", i, r);
         }
         if (i % 8 == 0) vTaskDelay(1);
+    }
+    for (int q = 60; q <= 90; q += 15) {
+        int64_t t = esp_timer_get_time();
+        size_t n = dec_jpeg(464, 0, 352, 720, q, data, 256 * 1024);
+        printf("others: JPEG at quality %d: %u bytes, %.1f ms\n", q, (unsigned)n, (esp_timer_get_time() - t) / 1e3);
     }
     report("key frames", us_key, keys);
     report("others", us_other, others);
