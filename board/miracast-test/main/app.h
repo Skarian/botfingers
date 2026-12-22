@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -13,4 +14,8 @@ void p2p_joined(void); // stop listening for other phones: the video needs the r
 
 // The receiving end of the video: ip is the phone's.
 void sink_start(uint32_t ip);
-void sink_dump(void);
+
+// The picture.
+void screen_start(void);
+bool screen_wants_key(void); // since the last call a picture was lost
+void screen_send(void);      // as a JPEG to the serial port

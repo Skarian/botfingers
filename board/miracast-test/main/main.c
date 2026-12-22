@@ -63,7 +63,7 @@ static void keys(void *arg) {
     usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
     for (char k;;)
-        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) == 1 && k == 'd') sink_dump();
+        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) == 1 && k == 'j') screen_send();
 }
 
 void app_main(void) {
@@ -71,9 +71,10 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_ap();
+    screen_start();
     press = xSemaphoreCreateBinary();
     paired = xSemaphoreCreateBinary();
-    xTaskCreate(keys, "keys", 4096, NULL, 3, NULL);
+    xTaskCreate(keys, "keys", 6144, NULL, 3, NULL);
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = false;

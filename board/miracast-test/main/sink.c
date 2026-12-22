@@ -1,24 +1,18 @@
 #include "app.h"
 #include "rtsp.h"
-#include "esp_heap_caps.h"
+#include "video.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
-#include "mbedtls/base64.h"
 #include <errno.h>
 #include <string.h>
 
 static const char *TAG = "sink";
 static uint32_t phone;
 static bool running;
-
-// The start of the video, kept to look at it on a PC: "d" on the serial port writes it out.
-#define KEEP (3 * 1024 * 1024)
-static uint8_t *kept;
-static volatile size_t kept_len;
 
 static void video(void *arg) {
     int s = socket(AF_INET, SOCK_DGRAM, 0), size = 64 * 1024;
@@ -29,25 +23,17 @@ static void video(void *arg) {
     ESP_ERROR_CHECK(bind(s, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
     static uint8_t p[2048];
     int64_t since = esp_timer_get_time(), last = since;
-    int packets = 0, bytes = 0, lost = 0, next = -1;
+    int packets = 0, bytes = 0;
+    uint32_t lost = 0, lost_before = 0;
     bool first = true;
     for (;;) {
         int n = recv(s, p, sizeof p, 0);
         if (n > 12) {
             if (first) ESP_LOGI(TAG, "STEP 7: the first video packet, type %d, %d bytes", p[1] & 0x7f, n);
             first = false;
-            int seq = p[2] << 8 | p[3];
-            if (next >= 0) {
-                int gap = (seq - next) & 0xffff;
-                if (gap < 0x8000) lost += gap;
-            }
-            next = (seq + 1) & 0xffff;
+            lost = video_rtp(p, n);
             packets++;
             bytes += n;
-            if (kept_len + n - 12 <= KEEP) {
-                memcpy(kept + kept_len, p + 12, n - 12);
-                kept_len += n - 12;
-            }
         }
         int64_t now = esp_timer_get_time();
         if (n > 0) last = now;
@@ -57,8 +43,9 @@ static void video(void *arg) {
             esp_restart();
         }
         if (now - since >= 1000000) {
-            if (packets) ESP_LOGI(TAG, "video: %d packets, %d kbit/s, %d missing, %u KB kept", packets, (int)(bytes * 8LL * 1000 / (now - since)), lost, (unsigned)(kept_len / 1024));
-            packets = bytes = lost = 0;
+            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before));
+            packets = bytes = 0;
+            lost_before = lost;
             since = now;
         }
     }
@@ -80,9 +67,21 @@ static void control(void *arg) {
     static char in[4096], msg[4096], out[2048];
     int s = dial(), len = 0;
     rtsp_t r = {0};
+    int64_t asked = 0;
+    struct timeval wait = {.tv_usec = 100000};
+    if (s >= 0) setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     if (s >= 0) ESP_LOGI(TAG, "STEP 6: connected to the phone's port 7236");
     while (s >= 0) {
         int n = recv(s, in + len, sizeof in - 1 - len, 0);
+        if (n < 0 && errno == EAGAIN) {
+            // Without a key frame the picture stays as it is after a loss.
+            if (r.playing && esp_timer_get_time() - asked > 500000 && screen_wants_key()) {
+                asked = esp_timer_get_time();
+                send(s, out, rtsp_ask_key(&r, out, sizeof out), 0);
+                ESP_LOGI(TAG, "asked for a key frame");
+            }
+            continue;
+        }
         if (n <= 0) {
             ESP_LOGW(TAG, "the phone closed the conversation (%d, %s)", n, n ? strerror(errno) : "end");
             break;
@@ -110,26 +109,10 @@ static void control(void *arg) {
 
 void sink_start(uint32_t ip) {
     phone = ip;
-    if (!kept) {
-        kept = heap_caps_malloc(KEEP, MALLOC_CAP_SPIRAM);
-        configASSERT(kept);
-        xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 1);
-    }
+    static bool started;
+    if (!started) xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 0);
+    started = true;
     if (running) return;
     running = true;
-    kept_len = 0;
     xTaskCreate(control, "control", 6144, NULL, 10, NULL);
-}
-
-void sink_dump(void) {
-    static unsigned char line[80];
-    size_t n, end = kept_len;
-    esp_log_level_set("*", ESP_LOG_NONE);
-    printf("\n--- %u bytes\n", (unsigned)end);
-    for (size_t i = 0; i < end; i += 57) {
-        mbedtls_base64_encode(line, sizeof line, &n, kept + i, end - i < 57 ? end - i : 57);
-        printf("%s\n", line);
-    }
-    printf("--- end\n");
-    esp_log_level_set("*", ESP_LOG_INFO);
 }

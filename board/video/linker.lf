@@ -1,0 +1,5 @@
+# From flash the decoder would run at half the speed.
+[mapping:video]
+archive: libvideo.a
+entries:
+    * (noflash)

@@ -1,5 +1,6 @@
 [package]
-name = "decode"
+name = "video"
+description = "The Rust parts of the board's video, for its C side"
 version = "0.1.0"
 edition = "2021"
 
@@ -7,8 +8,9 @@ edition = "2021"
 crate-type = ["staticlib"]
 
 [dependencies]
-h264 = { path = "../../h264" }
-jpeg = { path = "../../jpeg" }
+h264 = { path = "../h264" }
+jpeg = { path = "../jpeg" }
+ts = { path = "../ts" }
 
 [profile.release]
 opt-level = 3

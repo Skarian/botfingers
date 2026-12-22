@@ -1,0 +1,5 @@
+[package]
+name = "ts"
+version = "0.1.0"
+edition = "2021"
+description = "Takes the video pictures out of the packets of a Miracast stream"

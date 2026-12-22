@@ -15,3 +15,5 @@ typedef struct {
 size_t rtsp_message(const char *buf, size_t len);
 // Takes one message (a string) and writes what to send back. Returns its length, -1 if the phone refused something.
 int rtsp_handle(rtsp_t *r, const char *msg, char *out, size_t cap);
+// Writes a request for a key frame, and returns its length.
+int rtsp_ask_key(rtsp_t *r, char *out, size_t cap);

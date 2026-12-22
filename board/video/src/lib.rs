@@ -1,7 +1,8 @@
-//! The decoder for the C side of the test.
+//! The Rust parts for the C side; include/video.h describes them.
 #![no_std]
 use core::ptr::addr_of_mut;
 use h264::{Decoder, Error, WorkMemory};
+use ts::{Got, Unpacker};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -13,16 +14,34 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 static mut WORK: WorkMemory = WorkMemory::new();
 static mut DECODER: Option<Decoder<'static>> = None;
+static mut UNPACKER: Unpacker = Unpacker::new();
 
-/// Starts over with two pictures of `len` bytes. The other functions need this first.
+extern "C" {
+    fn video_room(len: *mut usize) -> *mut u8;
+    fn video_got(len: usize);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn video_rtp(p: *const u8, len: usize) -> u32 {
+    let u = &mut *addr_of_mut!(UNPACKER);
+    let room = || {
+        let mut len = 0;
+        let p = video_room(&mut len);
+        core::slice::from_raw_parts_mut(p, len)
+    };
+    u.rtp(core::slice::from_raw_parts(p, len), room, |g| match g {
+        Got::Picture(len) => video_got(len),
+        Got::Loss => video_got(0),
+    });
+    u.lost
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn dec_new(a: *mut u8, b: *mut u8, len: usize) {
-    WORK = WorkMemory::new();
     let pic = |p| core::slice::from_raw_parts_mut(p, len);
     DECODER = Some(Decoder::new(pic(a), pic(b), &mut *addr_of_mut!(WORK)));
 }
 
-/// 1: a new picture, 0: none yet, -1: a key frame is needed, -2: damaged, -3: not supported.
 #[no_mangle]
 pub unsafe extern "C" fn dec_frame(d: *mut u8, len: usize) -> i32 {
     let dec = (*addr_of_mut!(DECODER)).as_mut().unwrap();
@@ -37,7 +56,6 @@ pub unsafe extern "C" fn dec_frame(d: *mut u8, len: usize) -> i32 {
     result
 }
 
-/// The last picture, and how many of its macroblocks changed.
 #[no_mangle]
 pub unsafe extern "C" fn dec_picture(len: *mut usize, changed: *mut usize) -> *const u8 {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
@@ -47,7 +65,6 @@ pub unsafe extern "C" fn dec_picture(len: *mut usize, changed: *mut usize) -> *c
     p.as_ptr()
 }
 
-/// The last picture, or the part of it from (x, y), as a JPEG. Returns its length, 0 if it does not fit.
 #[no_mangle]
 pub unsafe extern "C" fn dec_jpeg(x: usize, y: usize, width: usize, height: usize, quality: i32, out: *mut u8, len: usize) -> usize {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();

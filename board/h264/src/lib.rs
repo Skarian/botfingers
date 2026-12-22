@@ -96,6 +96,7 @@ impl<'a> Decoder<'a> {
     /// The pictures must begin on a word boundary; on a cache line is best.
     pub fn new(first: &'a mut [u8], second: &'a mut [u8], fast: &'a mut WorkMemory) -> Self {
         assert!(first.as_ptr() as usize & 3 == 0 && second.as_ptr() as usize & 3 == 0);
+        fast.reset();
         Decoder {
             pics: [first, second],
             f: fast,

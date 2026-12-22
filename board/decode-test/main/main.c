@@ -12,10 +12,10 @@
 #include "esp_freertos_hooks.h"
 #include "xtensa_context.h"
 
-void dec_new(uint8_t *a, uint8_t *b, size_t len);
-int dec_frame(uint8_t *data, size_t len);
-const uint8_t *dec_picture(size_t *len, size_t *changed);
-size_t dec_jpeg(size_t x, size_t y, size_t width, size_t height, int quality, uint8_t *out, size_t len);
+#include "video.h"
+
+uint8_t *video_room(size_t *len) { *len = 0; return NULL; } // no packets here
+void video_got(size_t len) {}
 
 extern const uint8_t clip_start[] asm("_binary_clip_h264_start");
 extern const uint8_t clip_end[] asm("_binary_clip_h264_end");
@@ -117,5 +117,5 @@ static void run(void *arg)
 void app_main(void)
 {
     vTaskDelay(pdMS_TO_TICKS(3000));
-    xTaskCreatePinnedToCore(run, "decode", 40 * 1024, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(run, "decode", 24 * 1024, NULL, 5, NULL, 1);
 }

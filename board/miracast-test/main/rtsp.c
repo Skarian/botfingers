@@ -125,3 +125,11 @@ int rtsp_handle(rtsp_t *r, const char *msg, char *out, size_t cap) {
     }
     return o.n;
 }
+
+int rtsp_ask_key(rtsp_t *r, char *out, size_t cap) {
+    out_t o = {out, cap, 0};
+    static const char body[] = "wfd_idr_request\r\n";
+    say(&o, "SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: %d\r\nSession: %s\r\nContent-Type: text/parameters\r\nContent-Length: %d\r\n\r\n%s",
+        ++r->cseq, r->session, (int)sizeof body - 1, body);
+    return o.n;
+}
