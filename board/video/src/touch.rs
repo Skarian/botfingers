@@ -25,13 +25,13 @@ static mut PLAY: Option<Play<'static>> = None;
 
 #[no_mangle]
 #[link_section = ".cold"]
-pub unsafe extern "C" fn hands_start(line: *const c_char, left: i32, width: i32, height: i32, whole: i32) -> *const c_char {
+pub unsafe extern "C" fn hands_start(line: *const c_char, width: usize, height: usize) -> *const c_char {
     let line = CStr::from_ptr(line).to_bytes();
     PLAY = None;
     let kept = &mut *addr_of_mut!(LINE);
     let Some(kept) = kept.get_mut(..line.len()) else { return c"too long".as_ptr() };
     kept.copy_from_slice(line);
-    let screen = Screen { left: left as f32, top: 0., width: width as f32, height: height as f32, whole: Point { x: whole as f32, y: height as f32 } };
+    let screen = Screen { width: width as f32, height: height as f32 };
     let play = core::str::from_utf8(kept).map_err(|_| c"not UTF-8").and_then(|l| {
         hands::parse(l, &mut *addr_of_mut!(PLACES)).and_then(|a| Play::new(a, screen))
     });

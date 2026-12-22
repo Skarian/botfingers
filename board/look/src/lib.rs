@@ -4,32 +4,26 @@
 
 /// A coarse look at the picture: the brightness of this many points along its longer and its shorter side. Comparing every
 /// pixel, a screen with a clock on it would never be still.
-const LONG: usize = 128;
-const SHORT: usize = 96;
+/// Of an upright device in the middle of a wide picture this leaves only a third, so it is a little finer than on Windows,
+/// where the device's screen fills the picture.
+const LONG: usize = 160;
+const SHORT: usize = 120;
 pub const POINTS: usize = LONG * SHORT;
 /// This many points changed: the screen is moving.
 const MOVING: usize = 24;
 /// By this much, or it is only the noise of compression.
 const CLEARLY: u8 = 24;
 
-/// A part of a picture as the h264 crate leaves it: macroblocks of 256 Y, 64 U, 64 V, `wide` in a row. In pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct Part {
-    pub wide: usize,
-    pub left: usize,
-    pub width: usize,
-    pub height: usize,
-}
-
-/// Whether the picture has clearly changed since `seen`, which then becomes this one. `room` is only space to work in.
-pub fn moved(picture: &[u8], part: Part, seen: &mut [u8; POINTS], room: &mut [u8; POINTS]) -> bool {
-    let (across, down) = if part.width > part.height { (LONG, SHORT) } else { (SHORT, LONG) };
+/// Whether `picture` has clearly changed since `seen`, which then becomes this one: macroblocks of 256 Y, 64 U, 64 V, `wide` in
+/// a row, of which `size` pixels are to be seen. `room` is only space to work in.
+pub fn moved(picture: &[u8], wide: usize, size: (usize, usize), seen: &mut [u8; POINTS], room: &mut [u8; POINTS]) -> bool {
+    let (across, down) = if size.0 > size.1 { (LONG, SHORT) } else { (SHORT, LONG) };
     let mut changed = 0;
     for j in 0..down {
-        let y = (2 * j + 1) * part.height / (2 * down);
+        let y = (2 * j + 1) * size.1 / (2 * down);
         for i in 0..across {
-            let x = part.left + (2 * i + 1) * part.width / (2 * across);
-            let at = (y / 16 * part.wide + x / 16) * 384 + y % 16 * 16 + x % 16;
+            let x = (2 * i + 1) * size.0 / (2 * across);
+            let at = (y / 16 * wide + x / 16) * 384 + y % 16 * 16 + x % 16;
             let now = picture.get(at).copied().unwrap_or(0);
             let k = j * across + i;
             changed += (now.abs_diff(seen[k]) > CLEARLY) as usize;
@@ -99,24 +93,21 @@ mod tests {
 
     #[test]
     fn a_clock_is_no_movement() {
-        let part = Part { wide: 80, left: 464, width: 352, height: 720 };
         let mut picture = vec![100u8; 80 * 45 * 384];
         let (mut seen, mut room) = ([0; POINTS], [0; POINTS]);
-        let mut fill = |picture: &mut [u8], x: usize, y: usize, size: usize, v: u8| {
+        let fill = |picture: &mut [u8], x: usize, y: usize, size: usize, v: u8| {
             for y in y..y + size {
                 for x in x..x + size {
                     picture[(y / 16 * 80 + x / 16) * 384 + y % 16 * 16 + x % 16] = v;
                 }
             }
         };
-        assert!(moved(&picture, part, &mut seen, &mut room), "the first look");
-        assert!(!moved(&picture, part, &mut seen, &mut room));
+        assert!(moved(&picture, 80, (1280, 720), &mut seen, &mut room), "the first look");
+        assert!(!moved(&picture, 80, (1280, 720), &mut seen, &mut room));
         fill(&mut picture, 500, 100, 20, 255);
-        assert!(!moved(&picture, part, &mut seen, &mut room), "a clock's hand");
-        fill(&mut picture, 100, 100, 200, 255);
-        assert!(!moved(&picture, part, &mut seen, &mut room), "beside the phone's part");
+        assert!(!moved(&picture, 80, (1280, 720), &mut seen, &mut room), "a clock's hand");
         fill(&mut picture, 600, 300, 60, 255);
-        assert!(moved(&picture, part, &mut seen, &mut room), "a button");
-        assert!(!moved(&picture, part, &mut seen, &mut room), "it stays");
+        assert!(moved(&picture, 80, (1280, 720), &mut seen, &mut room), "a button");
+        assert!(!moved(&picture, 80, (1280, 720), &mut seen, &mut room), "it stays");
     }
 }

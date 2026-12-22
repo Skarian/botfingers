@@ -20,15 +20,12 @@ pub struct Point {
     pub y: f32,
 }
 
-/// The part of the mirrored picture that the agent sees, and how large the whole one is. Android lays the touch screen over
-/// the whole picture that it sends, black bars included.
+/// The size of the picture that the agent sees. Android lays the touch screen over the whole picture that it sends, black
+/// bars included, so how much of it is the device's screen need not be known.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
-    pub left: f32,
-    pub top: f32,
     pub width: f32,
     pub height: f32,
-    pub whole: Point,
 }
 
 impl Screen {
@@ -36,7 +33,7 @@ impl Screen {
     #[cfg_attr(target_os = "none", link_section = ".cold")]
     fn touch(&self, p: Point) -> (u16, u16) {
         let to = |v: f32, size: f32| (v / size * 32767.).clamp(0., 32767.) as u16;
-        (to(p.x + self.left, self.whole.x), to(p.y + self.top, self.whole.y))
+        (to(p.x, self.width), to(p.y, self.height))
     }
     fn holds(&self, p: Point) -> bool {
         p.x >= 0. && p.y >= 0. && p.x < self.width && p.y < self.height

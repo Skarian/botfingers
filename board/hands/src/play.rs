@@ -78,6 +78,7 @@ impl<'a> Play<'a> {
             Strokes { path: Path::Line { points, count: 1, fingers: 1, gap: Point::default() }, times, hold, moving: 0, stand: 0, gap: TAP_GAP, stir: 0., eased: false }
         };
         let on = |p: Point| if screen.holds(p) { Ok(p) } else { Err(c"that place is outside the picture") };
+        // An upright device is about half as wide as this, a lying one longer.
         let short = screen.width.min(screen.height);
         let what = match action {
             Action::Tap { at, times: times @ 1..=5 } => What::Strokes(still(on(at)?, times, TAP)),
@@ -88,7 +89,7 @@ impl<'a> Play<'a> {
                 if l < 1. || !matches!(fingers, 1 | 2 | 4 | 5) {
                     return Err(c"a swipe needs two places, and 1, 2, 4 or 5 fingers");
                 }
-                let part = |a: Point, b: Point| (((b.x - a.x) / screen.width).abs(), ((b.y - a.y) / screen.height).abs());
+                let part = |a: Point, b: Point| (((b.x - a.x) / short).abs(), ((b.y - a.y) / short).abs());
                 let (dx, dy) = part(from, to);
                 let far = libm::hypotf(dx, dy);
                 let times = if flick { 1 } else { libm::ceilf(dx.max(dy) / STROKE - 1e-4).max(1.) as u32 };
@@ -118,7 +119,7 @@ impl<'a> Play<'a> {
                 if !(0.05..=20.).contains(&zoom) || turn.abs() > 360. || (zoom == 1. && turn == 0.) {
                     return Err(c"nothing to pinch or turn");
                 }
-                let big = if turn != 0. { 0.15 } else { 0.25 } * short;
+                let big = if turn != 0. { 0.12 } else { 0.2 } * short;
                 let least = 0.03 * short;
                 let radius = if zoom > 1. { ((big / zoom).max(least), big) } else { (big, (big * zoom).max(least)) };
                 What::Strokes(Strokes { path: Path::Ring { at: on(at)?, radius, angle: (45., 45. + turn) }, times: 1, hold: 0,

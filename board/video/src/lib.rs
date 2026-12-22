@@ -2,7 +2,7 @@
 #![no_std]
 use core::ffi::c_void;
 use core::ptr::addr_of_mut;
-use h264::{Decoder, Error, Team, WorkMemory};
+use h264::{Decoder, Error, Size, Team, WorkMemory};
 use ts::{Got, Unpacker};
 
 #[panic_handler]
@@ -77,32 +77,36 @@ pub unsafe extern "C" fn dec_frame(d: *const u8, len: usize) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn dec_picture(len: *mut usize, changed: *mut usize) -> *const u8 {
-    let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    *changed = dec.changed();
-    let (p, _) = dec.picture();
-    *len = p.len();
-    p.as_ptr()
+pub unsafe extern "C" fn dec_changed() -> usize {
+    (*addr_of_mut!(DECODER)).as_ref().unwrap().changed()
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn dec_jpeg(x: usize, y: usize, width: usize, height: usize, quality: i32, out: *mut u8, len: usize) -> usize {
+pub unsafe extern "C" fn dec_size(width: *mut usize, height: *mut usize) -> bool {
+    let size = (*addr_of_mut!(DECODER)).as_ref().unwrap().visible();
+    (*width, *height) = (size.width, size.height);
+    size.width > 0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dec_jpeg(quality: i32, out: *mut u8, len: usize) -> usize {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    let (p, s) = dec.picture();
-    let area = jpeg::Area { x, y, width, height };
-    jpeg::encode(p, s.width / 16, area, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
+    let ((p, s), Size { width, height }) = (dec.picture(), dec.visible());
+    if width == 0 {
+        return 0;
+    }
+    jpeg::encode(p, s.width / 16, jpeg::Area { x: 0, y: 0, width, height }, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
 }
 
 /// Works in `memory`, of 2 * LOOK bytes.
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".cold"]
-pub unsafe extern "C" fn dec_moved(memory: *mut u8, left: usize, width: usize, height: usize) -> bool {
+pub unsafe extern "C" fn dec_moved(memory: *mut u8) -> bool {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    let (p, s) = dec.picture();
-    let memory = &mut *(memory as *mut [[u8; look::POINTS]; 2]);
-    let [seen, room] = memory;
-    look::moved(p, look::Part { wide: s.width / 16, left, width, height }, seen, room)
+    let ((p, s), size) = (dec.picture(), dec.visible());
+    let [seen, room] = &mut *(memory as *mut [[u8; look::POINTS]; 2]);
+    size.width > 0 && look::moved(p, s.width / 16, (size.width, size.height), seen, room)
 }
 
 #[no_mangle]
@@ -114,6 +118,6 @@ pub extern "C" fn look_wait(now: i64, began: i64, ended: i64, changed: i64) -> i
         look::Wait::Restless => 2,
     }
 }
-const _: () = assert!(look::POINTS == 128 * 96); // LOOK in video.h
+const _: () = assert!(look::POINTS == 160 * 120); // LOOK in video.h
 
 mod touch;

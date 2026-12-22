@@ -183,18 +183,18 @@ static bool send(const hands_report *r) {
 }
 
 const char *touch_do(const char *line) {
-    if (phone < 0) return "no phone is connected over Bluetooth";
-    int left, width, height, whole;
-    if (!screen_area(&left, &width, &height, &whole)) return "no picture yet";
+    if (phone < 0) return "no device is connected over Bluetooth";
+    size_t width, height;
+    if (!screen_size(&width, &height)) return "no picture yet";
     xSemaphoreTake(one, portMAX_DELAY);
-    const char *wrong = hands_start(line, left, width, height, whole);
+    const char *wrong = hands_start(line, width, height);
     int64_t start = esp_timer_get_time();
     for (hands_report r; !wrong && hands_next(&r);) {
         int64_t early = start + r.at * 1000LL - esp_timer_get_time();
         if (early > 0) vTaskDelay(pdMS_TO_TICKS((early + 999) / 1000));
         else if (early < -20000) start -= early; // the link held it up: go on at the right pace from here
         if (!send(&r)) {
-            wrong = "a report did not reach the phone";
+            wrong = "a report did not reach the device";
             static const hands_report up[] = {{.id = HANDS_TOUCH, .len = 31}, {.id = HANDS_KEYS, .len = 8}, {.id = HANDS_MEDIA, .len = 2}};
             for (int i = 0; i < 3; i++) send(&up[i]); // nothing may stay down
         }

@@ -29,7 +29,7 @@ void sink_listen(void); // also without a phone
 void screen_start(void);
 bool screen_wants_key(void); // since the last call a picture was lost
 const uint8_t *screen_jpeg(size_t *size); // one caller at a time
-bool screen_area(int *left, int *width, int *height, int *whole_width); // what screen_jpeg shows; false: nothing yet
+bool screen_size(size_t *width, size_t *height); // false: nothing yet
 void screen_watch(bool on); // on before an action; off if it is not to be waited for
 bool screen_settle(int64_t began, int64_t ended); // after it: waits for its answer; false: the screen moves on and on
 void screen_send(void);      // as a JPEG to the serial port

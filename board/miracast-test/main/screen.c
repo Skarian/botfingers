@@ -30,6 +30,7 @@ static atomic_bool broken;      // the picture is not up to date until the next 
 static atomic_bool watching;
 static atomic_llong changed_at; // while watching: when it last clearly changed
 static uint8_t *looks;
+static atomic_uint came, done;  // pictures so far: received, and through the decoder
 
 uint8_t *video_room(size_t *len) {
     uint32_t from = used_from;
@@ -63,12 +64,11 @@ void video_got(size_t len) {
         want_key = broken = true;
         return;
     }
+    came++;
     head += (len + 3) & ~3;
 }
 
 bool screen_wants_key(void) { return atomic_exchange(&want_key, false); }
-
-static bool moved(void);
 
 static void decode(void *arg) {
     int64_t since = esp_timer_get_time(), busy = 0, slowest = 0, late = 0, asked = 0;
@@ -85,11 +85,10 @@ static void decode(void *arg) {
                 int64_t t = esp_timer_get_time();
                 int r = dec_frame(ring + u.at, u.len);
                 int64_t now = esp_timer_get_time();
-                size_t len, changed;
                 if (r == 1) {
-                    dec_picture(&len, &changed);
+                    size_t changed = dec_changed();
                     touched += changed;
-                    if (watching && changed && moved()) changed_at = esp_timer_get_time();
+                    if (watching && changed && dec_moved(looks)) changed_at = esp_timer_get_time();
                     broken = false;
                 }
                 xSemaphoreGive(picture);
@@ -107,6 +106,7 @@ static void decode(void *arg) {
                 if (r == -3) ESP_LOGE(TAG, "this kind of video is not supported");
             }
             used_from = u.at + ((u.len + 3) & ~3);
+            done++;
         }
         int64_t now = esp_timer_get_time();
         if (now - since >= 2000000) {
@@ -122,59 +122,18 @@ static void decode(void *arg) {
     }
 }
 
-// A phone held upright has black bars beside its picture. They are left out, but only what was black in every picture so
-// far: a dark app must not move the edges.
-static struct { int from, to, wide; } part = {.from = 1000};
-static void find_part(const uint8_t *p, int wide, int rows) {
-    if (part.wide != wide) part.from = 1000, part.to = 0, part.wide = wide;
-    for (int y = 0; y < rows; y++) {
-        const uint8_t *row = p + y * wide * 384; // macroblocks of 256 Y, 64 U, 64 V
-        for (int x = 0; x < wide; x++) {
-            if (x >= part.from && x < part.to) x = part.to; // known
-            if (x >= wide) break;
-            const uint8_t *line = row + x * 384 + 8 * 16; // its middle line is enough
-            for (int k = 0; k < 16; k++)
-                if (line[k] > 20) {
-                    if (x < part.from) part.from = x;
-                    if (x >= part.to) part.to = x + 1;
-                    break;
-                }
-        }
-    }
+bool screen_size(size_t *width, size_t *height) {
+    xSemaphoreTake(picture, portMAX_DELAY);
+    bool ok = dec_size(width, height);
+    xSemaphoreGive(picture);
+    return ok;
 }
-
-// The last picture's size in macroblocks; false: there is none, or of a size we do not know.
-static bool picture_size(size_t len, int *wide, int *high) {
-    *wide = len == PICTURE / 720 * 736 || len == PICTURE ? 80 : len == 960 * 544 * 3 / 2 ? 60 : 0;
-    *high = *wide == 80 ? 720 : 540;
-    return *wide;
-}
-
-bool screen_area(int *left, int *width, int *height, int *whole_width) {
-    if (part.to <= part.from) { // nobody has asked for a picture yet
-        size_t len, changed;
-        int wide, high;
-        xSemaphoreTake(picture, portMAX_DELAY);
-        const uint8_t *p = dec_picture(&len, &changed);
-        if (picture_size(len, &wide, &high)) find_part(p, wide, high / 16);
-        xSemaphoreGive(picture);
-    }
-    *left = part.from * 16;
-    *width = (part.to - part.from) * 16;
-    *whole_width = part.wide * 16;
-    *height = part.wide == 80 ? 720 : 540;
-    return *width > 0;
-}
-
-static bool moved(void) { return dec_moved(looks, part.from * 16, (part.to - part.from) * 16, part.wide == 80 ? 720 : 540); }
 
 void screen_watch(bool on) {
     watching = false;
     if (!on) return;
-    int left, width, height, whole;
-    if (!screen_area(&left, &width, &height, &whole)) return;
     xSemaphoreTake(picture, portMAX_DELAY);
-    moved();
+    dec_moved(looks);
     changed_at = 0;
     watching = true;
     xSemaphoreGive(picture);
@@ -186,6 +145,8 @@ bool screen_settle(int64_t began, int64_t ended) {
         int r = look_wait(now / 1000, began / 1000, ended / 1000, changed_at / 1000);
         if (r == 1 && (broken || uxQueueMessagesWaiting(waiting) > 2) && now - ended < 3000000) continue; // pictures are missing
         if (!r) continue;
+        // It moves on and on: at least show it as it is now, not as it was before what still waits.
+        for (unsigned last = came; r == 2 && (int)(last - done) > 0 && esp_timer_get_time() - now < 3000000;) vTaskDelay(pdMS_TO_TICKS(20));
         watching = false;
         return r == 1;
     }
@@ -196,19 +157,11 @@ const uint8_t *screen_jpeg(size_t *size) {
     if (!out) out = heap_caps_malloc(JPEG, MALLOC_CAP_SPIRAM);
     int64_t t = esp_timer_get_time();
     xSemaphoreTake(picture, portMAX_DELAY);
-    size_t len, changed;
     int64_t got = esp_timer_get_time();
-    const uint8_t *p = dec_picture(&len, &changed);
-    int wide, high;
-    *size = 0;
-    if (picture_size(len, &wide, &high)) {
-        find_part(p, wide, high / 16);
-        if (part.to > part.from) *size = dec_jpeg(part.from * 16, 0, (part.to - part.from) * 16, high, 80, out, JPEG);
-    }
+    *size = dec_jpeg(80, out, JPEG);
     xSemaphoreGive(picture);
     int64_t end = esp_timer_get_time();
-    ESP_LOGI(TAG, "picture from x %d, %d wide: waited %d ms, made in %d ms, %u bytes", part.from * 16, (part.to - part.from) * 16, (int)((got - t) / 1000),
-             (int)((end - got) / 1000), (unsigned)*size);
+    ESP_LOGI(TAG, "picture: waited %d ms, made in %d ms, %u bytes", (int)((got - t) / 1000), (int)((end - got) / 1000), (unsigned)*size);
     return out;
 }
 

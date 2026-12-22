@@ -1,6 +1,6 @@
 use super::*;
 
-const SCREEN: Screen = Screen { left: 464., top: 0., width: 352., height: 720., whole: Point { x: 1280., y: 720. } };
+const SCREEN: Screen = Screen { width: 1280., height: 720. };
 
 fn play(line: &str) -> Vec<Report> {
     let mut points = Default::default();
@@ -19,7 +19,7 @@ fn refused(line: &str) -> bool {
 fn finger(r: &Report, i: usize) -> Option<(f32, f32)> {
     let d = &r.data[i * 6..];
     let v = |k: usize| u16::from_le_bytes([d[k], d[k + 1]]) as f32 / 32767.;
-    (d[0] == 3).then(|| (v(2) * 1280. - 464., v(4) * 720.))
+    (d[0] == 3).then(|| (v(2) * 1280., v(4) * 720.))
 }
 fn near(a: (f32, f32), b: (f32, f32), by: f32) -> bool {
     (a.0 - b.0).abs() <= by && (a.1 - b.1).abs() <= by
@@ -94,7 +94,7 @@ fn typing() {
 
 #[test]
 fn nonsense_is_refused() {
-    for line in ["", "tap", "tap 1", "tap 400 10", "tap -1 10", "tap 1 1 99", "tap x 1", "swipe 1 1 1 1", "swipe 1 1 9 9 3", "drag 0 1 1", "pinch 9 9 1",
+    for line in ["", "tap", "tap 1", "tap 1290 10", "tap -1 10", "tap 1 1 99", "tap x 1", "swipe 1 1 1 1", "swipe 1 1 9 9 3", "drag 0 1 1", "pinch 9 9 1",
         "type ", "type é", "key", "key foo", "key a+b", "dance", "drag 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9"] {
         assert!(refused(line), "{line}");
     }

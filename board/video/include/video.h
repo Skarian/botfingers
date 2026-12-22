@@ -18,16 +18,17 @@ void dec_new(uint8_t *a, uint8_t *b, size_t len);
 // Decodes the data of one picture. 1: a new picture, 0: none yet, -1: a key frame is
 // needed, -2: damaged, -3: not supported.
 int dec_frame(const uint8_t *data, size_t len);
-// The last picture, macroblock by macroblock, and how many of those changed.
-const uint8_t *dec_picture(size_t *len, size_t *changed);
-// The last picture's part from (x, y), both multiples of 16, as a JPEG. Its length, or 0 if one of
-// its halves does not fit into half of `out`.
-size_t dec_jpeg(size_t x, size_t y, size_t width, size_t height, int quality, uint8_t *out, size_t len);
+// How many macroblocks of the last picture changed.
+size_t dec_changed(void);
+// Its size in pixels. False: there is none.
+bool dec_size(size_t *width, size_t *height);
+// The last picture as a JPEG, all of it. A device whose shape is not the picture's has black beside it; that is left in,
+// because dark content looks the same. The length, or 0 if one of its halves does not fit into half of `out`.
+size_t dec_jpeg(int quality, uint8_t *out, size_t len);
 
-// Whether that part of the last picture has clearly changed since the call that last said so. `memory` is 2 * LOOK bytes,
-// kept from call to call.
-#define LOOK (128 * 96)
-bool dec_moved(uint8_t *memory, size_t left, size_t width, size_t height);
+// Whether the screen has clearly changed since the call that last said so. `memory` is 2 * LOOK bytes, kept from call to call.
+#define LOOK (160 * 120)
+bool dec_moved(uint8_t *memory);
 // Has the screen answered an action that lasted from `began` to `ended`, if it last changed at `changed` (all in ms)?
 // 0: wait on, 1: it is at rest, 2: it moves on and on.
 int look_wait(int64_t now, int64_t began, int64_t ended, int64_t changed);
