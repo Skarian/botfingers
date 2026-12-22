@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -16,7 +17,7 @@ import (
 // The daemon side is daemon/session.go, clips.go and problem.go.
 
 const ipadInstructions = "Drives a real iPad. Call start_session first: it checks the connections, finds which way round the iPad is and returns the screen. " +
-	"Then loop: look at the last picture, do one action, look at the picture it returns (no separate screenshot needed). " +
+	"Then loop: look at the last picture, act, look at the picture that comes back (no separate screenshot needed). When you can foresee several steps, do them in one run_script. " +
 	"Coordinates are always pixels of the last full picture, x from its left and y from its top. " +
 	"Every action has a number (#12); get_recording shows how it played out. " +
 	"An error says what happened, then NEXT: what you or the user must do, then DETAILS for a bug report. Follow NEXT; don't just repeat the call."
@@ -60,6 +61,15 @@ var (
 		{"press_key", "Press a key or combination: enter, esc, tab, backspace, space, up, down, left, right, cmd+a, shift+tab ...",
 			schema([]string{"key"}, map[string]any{"key": map[string]any{"type": "string"}})},
 		{"press_home", "Go to the Home Screen. If the app was opened from the App Library it goes back there; press again for the Home Screen.", schema(nil, map[string]any{})},
+		{"run_script", "Do several steps in one call: much faster than one tool call for each. Use it whenever you can foresee the next steps from the last picture: tap a field, type, press Enter; fill in a form; work a list. " +
+			"The script is plain JavaScript with these functions, which wait by themselves until the screen is at rest (no await): " +
+			"tap(x, y), longpress(x, y), swipe(x1, y1, x2, y2), drag([x1, y1, x2, y2, ...]), type(text), key(name), home(), wait(ms), changed() (did the last step change the screen), picture() (adds a picture of the screen now, at most 6). " +
+			"The last argument may be options as in the tools of those names: count, fingers, flick, duration_ms, hold_ms; and wait_ms: go on after just that long, without looking whether the step did anything. " +
+			"Coordinates are pixels of your last full picture, so only tap what you know the place of. A script can't see: end it where you need to look. It stops by itself when a tap or longpress changes nothing. " +
+			"Returns one picture of the screen at the end. Example: tap(510, 47); type('example.com'); key('enter');",
+			schema(nil, map[string]any{"script": map[string]any{"type": "string", "description": "the JavaScript"},
+				"file": map[string]any{"type": "string", "description": "instead of script: the full path of a saved script (.js), such as a project's playbook"},
+				"args": map[string]any{"type": "object", "description": "what the script sees as args"}})},
 		{"get_recording", "How an action played out: the screen is recorded from 0.5 s before each to 1 s after its picture.", schema(nil,
 			map[string]any{"action": map[string]any{"type": "integer", "description": "the action's number (default the last)"},
 				"as":    map[string]any{"type": "string", "enum": []string{"sheet", "frame", "video"}, "description": "sheet: six frames in one picture (default); frame: the screen at at_ms, larger; video: makes an MP4 and returns its path"},
@@ -111,6 +121,24 @@ func notNumber(props, args map[string]any) (string, any) {
 		}
 	}
 	return "", nil
+}
+
+// scriptOf gives the script itself, or the one saved in a file.
+func scriptOf(code, file string) (string, error) {
+	const what = "bad_request: run_script needs script (the JavaScript) or file (the full path of a .js file), not both. Nothing was sent.\nNEXT: Call it again with one of them."
+	switch {
+	case (code == "") == (file == ""):
+		return "", errors.New(what)
+	case file == "":
+		return code, nil
+	case !filepath.IsAbs(file) || !strings.EqualFold(filepath.Ext(file), ".js"):
+		return "", errors.New(what)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("bad_request: that file can't be read. Nothing was sent.\nNEXT: Check the path.\nDETAILS: %w", err)
+	}
+	return string(b), nil
 }
 
 func (a *App) callIPad(name string, args map[string]any) map[string]any {
@@ -178,6 +206,13 @@ func (a *App) callIPad(name string, args map[string]any) map[string]any {
 		req.Cmd, req.Text = "button", "HOME"
 	case "get_recording":
 		req.Cmd, req.Count, req.Text, req.Ms = "recording", int(f("action")), s("as"), int(f("at_ms"))
+	case "run_script":
+		code, err := scriptOf(s("script"), s("file"))
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		req.Cmd, req.Text = "script", code
+		req.Args, _ = args["args"].(map[string]any)
 	case "device_info":
 		req.Cmd = "info"
 	default:
@@ -218,6 +253,10 @@ func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[strin
 		Held, Moving                                            bool
 		Images                                                  []string
 		Width, Height                                           int
+		Steps, Line                                             int
+		Ms                                                      int64
+		Actions                                                 []int
+		Stopped, Value                                          string
 		Frames                                                  json.RawMessage // a scroll capture's are only paths
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
@@ -262,8 +301,24 @@ func (a *App) ipadResult(name string, raw json.RawMessage, files bool) map[strin
 			show(im)
 		}
 		show(d.Strip)
-		if len(d.Images) == 0 { // a scroll capture's last picture is the screen now
+		if len(d.Images) == 0 || name == "run_script" { // a scroll capture's last picture is the screen now
 			show(d.Picture)
+		}
+		if name == "run_script" {
+			line := fmt.Sprintf("script: %d steps in %.1f s", d.Steps, float64(d.Ms)/1000)
+			if len(d.Actions) == 2 {
+				line += fmt.Sprintf(" (#%d to #%d)", d.Actions[0], d.Actions[1])
+			}
+			add("%s", line)
+			if d.Stopped != "" {
+				add("THE SCRIPT STOPPED at line %d; the steps after it were not done. %s", d.Line, d.Stopped)
+			}
+			if d.Value != "" {
+				add("returned: %s", d.Value)
+			}
+			if len(d.Images) > 0 {
+				add("First the pictures the script took, in order; the last picture is the screen now.")
+			}
 		}
 		if len(d.Action) > 0 {
 			line := fmt.Sprintf("#%s %s", d.Action, name)

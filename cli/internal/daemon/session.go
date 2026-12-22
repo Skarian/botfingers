@@ -278,6 +278,8 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 		return explained(s.picture(ctx, c, map[string]any{"message": "orientation set"}))
 	case "zoom":
 		return explained(c.zoom(req))
+	case "script":
+		return explained(s.script(ctx, c, req))
 	case "screenshot":
 		if req.Shot {
 			return explained(s.picture(ctx, c, map[string]any{}))
@@ -288,19 +290,8 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 	}
 
 	if req.Cmd != "start" {
-		if st, _ := c.Status(); st["hid"] == "off" {
-			err = noHID(c)
-		} else if req.Shot {
-			if err = s.videoState(ctx, c); err == nil && touch {
-				err = c.place(&req)
-			}
-		}
-		if err != nil {
-			p := *problem(err)
-			if !strings.Contains(p.What, "Nothing was sent") {
-				p.What += " Nothing was sent."
-			}
-			return explained(fail(&p))
+		if err := s.ready(ctx, c, &req, touch); err != nil {
+			return explained(fail(err))
 		}
 	}
 	before := c.Frame()
@@ -354,6 +345,25 @@ func (s *Server) doIPad(ctx context.Context, req Request) Response {
 	}
 	rec.end(a)
 	return explained(r)
+}
+
+// ready: whether an action can be sent now; an agent's coordinates become the screen's.
+func (s *Server) ready(ctx context.Context, c *Conn, req *Request, touch bool) (err error) {
+	if st, _ := c.Status(); st["hid"] == "off" {
+		err = noHID(c)
+	} else if req.Shot {
+		if err = s.videoState(ctx, c); err == nil && touch {
+			err = c.place(req)
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	p := *problem(err)
+	if !strings.Contains(p.What, "Nothing was sent") {
+		p.What += " Nothing was sent."
+	}
+	return &p
 }
 
 func (c *Conn) began() {

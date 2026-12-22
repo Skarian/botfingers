@@ -46,6 +46,8 @@ type Request struct {
 	Keep    bool    `json:"keep,omitempty"`    // drag: leave the finger down at the end (lift lets go)
 	Of      []int   `json:"of,omitempty"`      // width, height of the picture Pts are pixels of (session.go)
 	Shot    bool    `json:"shot,omitempty"`    // answer with a picture of the screen afterwards (session.go)
+
+	Args map[string]any `json:"args,omitempty"` // script: what it sees as args (script.go)
 }
 
 // Response is the CLI's JSON output, as mobilecli's: {"status":"ok","data":…} or {"status":"error","error":"…"}.
