@@ -26,6 +26,7 @@ void sink_start(uint32_t ip);
 void sink_listen(void); // also without a phone
 bool sink_busy(void);
 void sink_end(void);
+int sink_catch_up(void); // returns when the video is from now on; how many ms it is still behind
 
 // AirPlay, over the home Wi-Fi.
 void air_start(void);

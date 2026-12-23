@@ -10,11 +10,51 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "sink";
 static uint32_t phone;
 static volatile bool running, leaving;
+
+// When the newest video that is here was sent, on our clock: over a weak link it can queue up in the phone for seconds. The
+// packets carry the phone's time. The one that came through fastest shows how far apart the clocks are; as no two run
+// equally fast, that is allowed to creep.
+#define CREEP 20000 // 50 millionths
+static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t sent; // us
+static int note_time(const uint8_t *p) { // how late it is, in ms
+    static bool begun;
+    static uint32_t before;
+    static int64_t its, apart, at;
+    uint32_t t = (uint32_t)p[4] << 24 | p[5] << 16 | p[6] << 8 | p[7]; // 90 kHz
+    int64_t now = esp_timer_get_time();
+    if (!begun || abs((int32_t)(t - before)) > 90000 * 60) begun = false; // another stream
+    its += begun ? (int32_t)(t - before) : 0;
+    before = t;
+    int64_t d = now - its * 100 / 9;
+    apart = begun ? apart + (now - at) / CREEP : d;
+    if (d < apart) apart = d;
+    at = now;
+    begun = true;
+    taskENTER_CRITICAL(&lock);
+    sent = its * 100 / 9 + apart;
+    taskEXIT_CRITICAL(&lock);
+    return (d - apart) / 1000;
+}
+
+// Waits until the video is here that was sent from now on. How many ms it is still behind after 6 s.
+int sink_catch_up(void) {
+    int64_t now = esp_timer_get_time(), s;
+    for (;; vTaskDelay(pdMS_TO_TICKS(10))) {
+        taskENTER_CRITICAL(&lock);
+        s = sent;
+        taskEXIT_CRITICAL(&lock);
+        int64_t t = esp_timer_get_time();
+        if (!s || s >= now - 100000) return 0; // no Miracast, or it is up to date
+        if (t - now > 6000000) return (t - s) / 1000;
+    }
+}
 
 static void video(void *arg) {
     int s = socket(AF_INET, SOCK_DGRAM, 0), size = 64 * 1024;
@@ -25,7 +65,7 @@ static void video(void *arg) {
     ESP_ERROR_CHECK(bind(s, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
     static uint8_t p[2048];
     int64_t since = esp_timer_get_time(), last = since;
-    int packets = 0, bytes = 0;
+    int packets = 0, bytes = 0, late = 0;
     uint32_t lost = 0, lost_before = 0;
     bool first = true;
     for (;;) {
@@ -33,6 +73,8 @@ static void video(void *arg) {
         if (n > 12) {
             if (first) ESP_LOGI(TAG, "STEP 7: the first video packet, type %d, %d bytes", p[1] & 0x7f, n);
             first = false;
+            int l = note_time(p);
+            if (l > late) late = l;
             lost = video_rtp(p, n);
             packets++;
             bytes += n;
@@ -50,8 +92,8 @@ static void video(void *arg) {
         if (now - since >= 1000000) {
             wifi_sta_list_t near = {0};
             esp_wifi_ap_get_sta_list(&near);
-            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing; channel %d, %d dBm; home %d dBm", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before), channel, near.sta[0].rssi, home_signal());
-            packets = bytes = 0;
+            if (packets) ESP_LOGI(TAG, "%d packets, %d kbit/s, %u missing; channel %d, %d dBm; home %d dBm; at most %d ms late", packets, (int)(bytes * 8LL * 1000 / (now - since)), (unsigned)(lost - lost_before), channel, near.sta[0].rssi, home_signal(), late);
+            packets = bytes = late = 0;
             lost_before = lost;
             since = now;
         }

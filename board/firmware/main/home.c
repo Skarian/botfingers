@@ -122,6 +122,14 @@ static bool allowed(httpd_req_t *r) {
 }
 
 static esp_err_t send_picture(httpd_req_t *r) {
+    int behind = sink_catch_up();
+    screen_catch_up();
+    char ms[12];
+    if (behind) {
+        ESP_LOGW(TAG, "the video is %d ms behind", behind);
+        snprintf(ms, sizeof ms, "%d", behind);
+        httpd_resp_set_hdr(r, "X-Behind-Ms", ms); // the agent must know that this is not the present
+    }
     size_t n;
     const uint8_t *d = screen_jpeg(&n);
     if (!n) return httpd_resp_send_err(r, HTTPD_404_NOT_FOUND, "no picture yet");
@@ -152,7 +160,6 @@ static esp_err_t act(httpd_req_t *r) {
     if (wrong) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
     vTaskDelay(pdMS_TO_TICKS(wait < 0 ? devices_wait(line) : wait));
     air_catch_up();
-    screen_catch_up();
     return send_picture(r);
 }
 
