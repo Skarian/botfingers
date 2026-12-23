@@ -20,17 +20,15 @@ typedef struct {
     uint8_t address[7]; // of Bluetooth, its type first
     int8_t turn;        // see turns
     char name[33], info[513]; // no name: this place is free
-    uint16_t wait[11];        // see waits
+    uint16_t wait[11];        // see kinds
 } device;
 EXT_RAM_BSS_ATTR static device all[MOST];
 
-// How long after each kind of action its picture is taken, in ms, unless the agent says otherwise for a device or for a
-// single action. A swipe stops dead, a flicked list glides on. From an iPad Air (2026-12-22); of a
-// Galaxy S23+ only this is known: 146 of 154 actions of all kinds had ended after 1000.
-static const struct { const char *kind; uint16_t ms; } waits[] = {
-    {"tap", 1000}, {"hold", 1000}, {"swipe", 300}, {"flick", 2000}, {"drag", 1000}, {"pinch", 1000}, {"turn", 1000},
-    {"type", 1000}, {"key", 1000}, {"home", 1500}, {"back", 1000}};
-#define KINDS (sizeof waits / sizeof *waits)
+// How long after an action its picture is taken, unless the agent says otherwise for a device and a kind of action, or for a
+// single action.
+#define WAIT_MS 1000
+static const char *const kinds[] = {"tap", "hold", "swipe", "flick", "drag", "pinch", "turn", "type", "key", "home", "back"};
+#define KINDS (sizeof kinds / sizeof *kinds)
 _Static_assert(KINDS == sizeof all->wait / sizeof *all->wait, "one for each");
 
 // How many quarter turns the picture is from the touch screen. "none" is for a device whose touch screen turns with it.
@@ -70,7 +68,7 @@ int devices_wait(const char *line) {
     device *d = here();
     size_t n = strcspn(line, " ");
     for (int i = 0; i < KINDS; i++)
-        if (n == strlen(waits[i].kind) && !strncmp(line, waits[i].kind, n)) return d ? d->wait[i] : waits[i].ms;
+        if (n == strlen(kinds[i]) && !strncmp(line, kinds[i], n)) return d ? d->wait[i] : WAIT_MS;
     return 0;
 }
 
@@ -78,7 +76,7 @@ int devices_wait(const char *line) {
 static const char *set_waits(const cJSON *j, uint16_t to[KINDS]) {
     for (const cJSON *w = j ? j->child : NULL; w; w = w->next) {
         int i = 0;
-        while (i < KINDS && strcmp(w->string ?: "", waits[i].kind)) i++;
+        while (i < KINDS && strcmp(w->string ?: "", kinds[i])) i++;
         if (i == KINDS) return "waitMs is for tap, hold, swipe, flick, drag, pinch, turn, type, key, home and back";
         double ms = cJSON_GetNumberValue(w);
         if (!(ms >= 0 && ms <= WAIT_MOST)) return "each waitMs is 0 to 15000";
@@ -135,7 +133,7 @@ static const char *add(const char *body) {
     device *d = with_address(a);
     memset(&new, 0, sizeof new);
     if (d) new = *d;
-    else for (int i = 0; i < KINDS; i++) new.wait[i] = waits[i].ms;
+    else for (int i = 0; i < KINDS; i++) new.wait[i] = WAIT_MS;
     memcpy(new.address, a, 7);
     cJSON *j = cJSON_Parse(body), *turn = cJSON_GetObjectItem(j, "defaultOrientation");
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name")) ?: new.name;
@@ -213,7 +211,7 @@ char *devices_list(void) {
         cJSON_AddStringToObject(o, "info", d->info);
         cJSON_AddStringToObject(o, "defaultOrientation", turn_name(d->turn));
         cJSON *w = cJSON_AddObjectToObject(o, "waitMs");
-        for (int i = 0; i < KINDS; i++) cJSON_AddNumberToObject(w, waits[i].kind, d->wait[i]);
+        for (int i = 0; i < KINDS; i++) cJSON_AddNumberToObject(w, kinds[i], d->wait[i]);
         cJSON_AddBoolToObject(o, "connected", d == now);
         if (d == now) cJSON_AddStringToObject(o, "orientation", turn_name(session == UNSET ? d->turn : session));
         cJSON_AddItemToArray(l, o);
