@@ -43,4 +43,6 @@ void screen_send(void);      // as a JPEG to the serial port
 // The Bluetooth touch screen and keyboard.
 void touch_start(void);
 void touch_pair(void);                 // for 3 minutes another phone may pair
-const char *touch_do(const char *line); // such as "tap 100 200", see board/hands; what went wrong, or NULL
+const char *touch_do(const char *line); // such as "tap 100 200", see board/hands; what went wrong, or NULL.
+// "orientation landscape" and so on: the agent says it at the start of every session with an iPad, and when it turned.
+void touch_forget_orientation(void);   // the session is over

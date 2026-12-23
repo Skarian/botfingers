@@ -215,12 +215,28 @@ static bool send(const hands_report *r) {
     return false;
 }
 
+static atomic_int turned = HANDS_UNKNOWN; // of the iPad that mirrors now; never kept
+
+void touch_forget_orientation(void) { turned = HANDS_UNKNOWN; }
+
+static const char *orientation(const char *name) {
+    static const char *const names[] = {"portrait", "landscape", "portrait_reversed", "landscape_reversed"};
+    if (!air_busy()) return "not needed: only an iPad or iPhone that mirrors has to be told";
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(name, names[i])) {
+            turned = i;
+            return NULL;
+        }
+    return "orientation is portrait, landscape, portrait_reversed or landscape_reversed";
+}
+
 const char *touch_do(const char *line) {
+    if (!strncmp(line, "orientation ", 12)) return orientation(line + 12);
     if (phone < 0) return "no device is connected over Bluetooth";
     size_t width, height;
     if (!screen_size(&width, &height)) return "no picture yet";
     xSemaphoreTake(one, portMAX_DELAY);
-    const char *wrong = hands_start(line, width, height);
+    const char *wrong = hands_start(line, width, height, air_busy() ? turned : HANDS_NEVER_TURNED);
     // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
     UBaseType_t usual = uxTaskPriorityGet(NULL);
     vTaskPrioritySet(NULL, PRIORITY);

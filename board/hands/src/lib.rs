@@ -26,6 +26,19 @@ pub struct Point {
 pub struct Screen {
     pub width: f32,
     pub height: f32,
+    pub turned: Turned,
+}
+
+/// Which way round the device is: the agent says so at the start of a session, as only half of it shows in the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turned {
+    /// Android: the touch screen turns with the picture.
+    Never,
+    /// Nobody has said it yet.
+    Unknown,
+    /// An iPad's touch screen stays upright. How many quarter turns the picture is from that: portrait, landscape,
+    /// portrait_reversed, landscape_reversed.
+    By(u8),
 }
 
 impl Screen {
@@ -33,7 +46,23 @@ impl Screen {
     #[cfg_attr(target_os = "none", link_section = ".cold")]
     fn touch(&self, p: Point) -> (u16, u16) {
         let to = |v: f32, size: f32| (v / size * 32767.).clamp(0., 32767.) as u16;
-        (to(p.x, self.width), to(p.y, self.height))
+        let (x, y, right, bottom) = (to(p.x, self.width), to(p.y, self.height), to(self.width - p.x, self.width), to(self.height - p.y, self.height));
+        match self.turned {
+            Turned::By(1) => (bottom, x),
+            Turned::By(2) => (right, bottom),
+            Turned::By(3) => (y, right),
+            _ => (x, y),
+        }
+    }
+    /// The same place, if a touch can go there.
+    #[cfg_attr(target_os = "none", link_section = ".cold")]
+    fn check(&self, p: Point) -> Result<Point, &'static CStr> {
+        match self.turned {
+            Turned::Unknown => Err(c"say first which way round it is: orientation portrait, landscape, portrait_reversed or landscape_reversed"),
+            Turned::By(n) if (n % 2 == 1) != (self.width > self.height) => Err(c"the screen has turned: look at the picture, then say the new orientation"),
+            _ if !self.holds(p) => Err(c"that place is outside the picture"),
+            _ => Ok(p),
+        }
     }
     fn holds(&self, p: Point) -> bool {
         p.x >= 0. && p.y >= 0. && p.x < self.width && p.y < self.height

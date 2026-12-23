@@ -79,7 +79,7 @@ impl<'a> Play<'a> {
             points[0] = at;
             Strokes { path: Path::Line { points, count: 1, fingers: 1, gap: Point::default() }, times, hold, moving: 0, stand: 0, gap: TAP_GAP, stir: 0., eased: false }
         };
-        let on = |p: Point| if screen.holds(p) { Ok(p) } else { Err(c"that place is outside the picture") };
+        let on = |p: Point| screen.check(p);
         // An upright device is about half as wide as this, a lying one longer.
         let short = screen.width.min(screen.height);
         let what = match action {
