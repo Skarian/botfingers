@@ -88,6 +88,7 @@ static void decode(void *arg) {
                     size_t changed = dec_changed();
                     touched += changed;
                     broken = false;
+                    if (u.key) want_key = false; // what was lost before it no longer matters
                 }
                 xSemaphoreGive(picture);
                 busy += now - t;

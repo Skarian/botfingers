@@ -44,14 +44,18 @@ static int note_time(const uint8_t *p) { // how late it is, in ms
     return (d - apart) / 1000;
 }
 
+static int64_t sent_at(void) {
+    taskENTER_CRITICAL(&lock);
+    int64_t s = sent;
+    taskEXIT_CRITICAL(&lock);
+    return s;
+}
+
 // Waits until the video is here that was sent from now on. How many ms it is still behind after 6 s.
 int sink_catch_up(void) {
-    int64_t now = esp_timer_get_time(), s;
+    int64_t now = esp_timer_get_time();
     for (;; vTaskDelay(pdMS_TO_TICKS(10))) {
-        taskENTER_CRITICAL(&lock);
-        s = sent;
-        taskEXIT_CRITICAL(&lock);
-        int64_t t = esp_timer_get_time();
+        int64_t s = sent_at(), t = esp_timer_get_time();
         if (!s || s >= now - 100000) return 0; // no Miracast, or it is up to date
         if (t - now > 6000000) return (t - s) / 1000;
     }
@@ -135,8 +139,9 @@ static void control(void *arg) {
                 if (now - left > 2000000) break;
                 continue;
             }
-            // Without a key frame the picture stays as it is after a loss.
-            if (r.playing && esp_timer_get_time() - asked > 500000 && screen_wants_key()) {
+            // Without a key frame the picture stays as it is after a loss. If the video is late, so is the key frame: asking
+            // again before it can be here only makes the phone send more of them, the largest pictures, over the same weak link.
+            if (r.playing && sent_at() - asked > 500000 && screen_wants_key()) {
                 asked = esp_timer_get_time();
                 send(s, out, rtsp_ask_key(&r, out, sizeof out), 0);
                 ESP_LOGI(TAG, "asked for a key frame");
