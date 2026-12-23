@@ -2,8 +2,8 @@
 #include "rtsp.h"
 #include "video.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -14,16 +14,21 @@
 
 static const char *TAG = "sink";
 static uint32_t phone;
-static volatile bool running, leaving;
+static volatile bool running; // from the phone's address until it has left
+static volatile bool leaving; // the session is to end
+static volatile bool told;    // by whoever wants another device
+static volatile bool gone;    // the phone has left our network
+static volatile bool taking;  // video is welcome; when that ends, the video task clears up and says so in `clear`
+static volatile bool clear = true;
 
 // When the newest video that is here was sent, on our clock: over a weak link it can queue up in the phone for seconds. The
 // packets carry the phone's time. The one that came through fastest shows how far apart the clocks are; as no two run
 // equally fast, that is allowed to creep.
 #define CREEP 20000 // 50 millionths
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static int64_t sent; // us
+static int64_t sent; // us; 0: no video
+static bool begun;
 static int note_time(const uint8_t *p) { // how late it is, in ms
-    static bool begun;
     static uint32_t before;
     static int64_t its, apart, at;
     uint32_t t = (uint32_t)p[4] << 24 | p[5] << 16 | p[6] << 8 | p[7]; // 90 kHz
@@ -65,7 +70,7 @@ static void video(void *arg) {
     int s = socket(AF_INET, SOCK_DGRAM, 0), size = 64 * 1024;
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(RTP_PORT)};
     setsockopt(s, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
-    struct timeval wait = {.tv_sec = 1};
+    struct timeval wait = {.tv_usec = 100000};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     ESP_ERROR_CHECK(bind(s, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
     static uint8_t p[2048];
@@ -75,6 +80,19 @@ static void video(void *arg) {
     bool first = true;
     for (;;) {
         int n = recv(s, p, sizeof p, 0);
+        if (!taking) { // what still comes belongs to the session that is over
+            if (clear) continue;
+            taskENTER_CRITICAL(&lock);
+            sent = 0;
+            taskEXIT_CRITICAL(&lock);
+            begun = false;
+            first = true;
+            packets = bytes = late = lost_before = 0;
+            video_new();
+            screen_clear();
+            clear = true;
+            continue;
+        }
         if (n > 12) {
             if (first) ESP_LOGI(TAG, "STEP 7: the first video packet, type %d, %d bytes", p[1] & 0x7f, n);
             first = false;
@@ -87,12 +105,10 @@ static void video(void *arg) {
         int64_t now = esp_timer_get_time();
         if (n > 0) last = now;
         if (!first && now - last > 5000000) { // a still screen sends packets too
-            ESP_LOGW(TAG, "the video stopped: starting again");
-            // A source that is left without a word may keep a dead session: Windows then takes no new one.
-            leaving = true;
-            for (int i = 0; i < 30 && running; i++) vTaskDelay(pdMS_TO_TICKS(100));
-            vTaskDelay(pdMS_TO_TICKS(300));
-            esp_restart();
+            ESP_LOGW(TAG, "the video stopped");
+            taking = clear = false;
+            leaving = running;
+            continue;
         }
         if (now - since >= 1000000) {
             wifi_sta_list_t near = {0};
@@ -107,7 +123,7 @@ static void video(void *arg) {
 
 static int dial(void) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(7236), .sin_addr.s_addr = phone};
-    for (int i = 0; i < 60; i++) {
+    for (int i = 0; i < 60 && !leaving && !gone; i++) {
         int s = socket(AF_INET, SOCK_STREAM, 0);
         if (!connect(s, (struct sockaddr *)&a, sizeof a)) return s;
         ESP_LOGI(TAG, "the phone's port 7236 does not answer yet: %s", strerror(errno));
@@ -115,6 +131,14 @@ static int dial(void) {
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     return -1;
+}
+
+// The picture goes at once: it must not be taken for that of the next device.
+static void clear_up(void) {
+    if (!taking) return;
+    clear = false;
+    taking = false;
+    while (!clear) vTaskDelay(pdMS_TO_TICKS(10));
 }
 
 static void control(void *arg) {
@@ -125,7 +149,7 @@ static void control(void *arg) {
     struct timeval wait = {.tv_usec = 100000};
     if (s >= 0) setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
     if (s >= 0) ESP_LOGI(TAG, "STEP 6: connected to the phone's port 7236");
-    while (s >= 0) {
+    while (s >= 0 && !gone) {
         int n = recv(s, in + len, sizeof in - 1 - len, 0);
         if (n < 0 && errno == EAGAIN) {
             int64_t now = esp_timer_get_time();
@@ -133,6 +157,8 @@ static void control(void *arg) {
             if (leaving && !left) {
                 left = now;
                 ESP_LOGI(TAG, "ending the session");
+                clear_up();
+                // Left without a word, a source may keep a dead session: Windows then takes no new one.
                 if (r.url[0]) send(s, out, rtsp_teardown(&r, out, sizeof out), 0);
             }
             if (left) {
@@ -168,11 +194,18 @@ static void control(void *arg) {
             if (r.playing && !was) ESP_LOGI(TAG, "the phone says it plays");
         }
     }
+    clear_up();
+    if (!told) devices_session_over(); // the agent may already have said something about the next device
     if (s >= 0) close(s);
+    for (int i = 0; i < 40 && !gone; i++) vTaskDelay(pdMS_TO_TICKS(100)); // a source leaves the network by itself now
+    if (!gone) {
+        ESP_LOGW(TAG, "the source stays: sending it away");
+        esp_wifi_deauth_sta(0);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    p2p_listen(true);
+    ESP_LOGI(TAG, "the session is over; free: %u, in one piece %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
     running = false;
-    vTaskDelay(pdMS_TO_TICKS(4000)); // a source leaves the network now, and that starts the board again; or it is gone
-    ESP_LOGW(TAG, "the source is still here: starting again");
-    esp_restart();
     vTaskDelete(NULL);
 }
 
@@ -181,15 +214,18 @@ void sink_listen(void) {
     static bool started;
     if (!started) configASSERT(xTaskCreatePinnedToCore(video, "video", 4096, NULL, 15, NULL, 0) == pdPASS);
     started = true;
+    while (!clear) vTaskDelay(1);
+    taking = true;
 }
 
 bool sink_busy(void) { return running; }
-void sink_end(void) { leaving = running; } // the board starts again after that
+void sink_end(void) { told = leaving = running; }
+void sink_left(void) { gone = true; }
 
 void sink_start(uint32_t ip) {
     phone = ip;
-    sink_listen();
-    if (running) return;
+    leaving = told = gone = false;
     running = true;
+    sink_listen();
     configASSERT(xTaskCreate(control, "control", 6144, NULL, 10, NULL) == pdPASS);
 }

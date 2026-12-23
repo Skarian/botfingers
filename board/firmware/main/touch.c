@@ -1,9 +1,7 @@
 #include "app.h"
 #include "hands.h"
 #include "esp_log.h"
-#include "esp_attr.h"
 #include "esp_mac.h"
-#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -319,10 +317,6 @@ bool touch_device(uint8_t a[7]) {
     return true;
 }
 
-// The end of Miracast starts the board again; that must not end the pairing.
-#define PAIR_AFTER 0x70616972
-static RTC_NOINIT_ATTR uint32_t pair_after;
-
 // Touches must never go to one device while the picture is of another.
 static void leave(void) {
     air_end();
@@ -356,7 +350,6 @@ void touch_forget(const uint8_t a[7]) {
 
 void touch_pair(void) {
     pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
-    pair_after = sink_busy() ? PAIR_AFTER : 0;
     leave();
     show();
     ESP_LOGI(TAG, "a new device may pair now");
@@ -376,8 +369,7 @@ void touch_start(void) {
     }
     bool none = true;
     for (int i = 0; i < KNOWN; i++) none &= kept.all[i].who.type == 255;
-    if (none || (esp_reset_reason() == ESP_RST_SW && pair_after == PAIR_AFTER)) pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
-    pair_after = 0;
+    if (none) pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
     // Not the address of the normal firmware, which the user's devices know.
     esp_read_mac(address, ESP_MAC_BT);
     address[0] ^= 0x5a;

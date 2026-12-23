@@ -21,10 +21,11 @@ void p2p_start(const uint8_t mac[6], void (*pressed)(void));
 void p2p_paired(void); // the button is no longer pressed
 void p2p_listen(bool on); // for other phones: not during a video, which needs the radio
 
-// The receiving end of the video: ip is the phone's.
+// The receiving end of the video: ip is the phone's. Only while it is not busy.
 void sink_start(uint32_t ip);
+void sink_left(void); // the phone is no longer on our network
 void sink_listen(void); // also without a phone
-bool sink_busy(void);
+bool sink_busy(void); // until the phone has left
 void sink_end(void);
 int sink_catch_up(void); // returns when the video is from now on; how many ms it is still behind
 

@@ -56,6 +56,11 @@ pub unsafe extern "C" fn video_rtp(p: *const u8, len: usize) -> u32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn video_new() {
+    *addr_of_mut!(UNPACKER) = Unpacker::new();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn dec_new(a: *mut u8, b: *mut u8, len: usize) {
     crew_start();
     let pic = |p| core::slice::from_raw_parts_mut(p, len);

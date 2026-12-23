@@ -6,7 +6,9 @@
 
 // Takes one RTP packet of a Miracast stream. Returns how many packets were lost so far.
 uint32_t video_rtp(const uint8_t *packet, size_t len);
-// It calls these two, which the program must have. The first gives the place for the current picture's
+// Forgets the stream so far: the next packet begins another one.
+void video_new(void);
+// video_rtp calls these two, which the program must have. The first gives the place for the current picture's
 // data; it must stay the same until the second one is called: with the length when the picture is whole,
 // with 0 when a part of one was lost.
 uint8_t *video_room(size_t *len);

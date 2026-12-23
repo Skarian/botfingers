@@ -15,15 +15,16 @@
 #include "nvs_flash.h"
 #include <string.h>
 
-// Does a phone's Smart View connect to an ESP32? It logs each step, from the search to the video packets.
+// Starts everything, and lets phones into our own network. It logs each step of Smart View, from the search to the video.
 
 static const char *TAG = "main";
 static SemaphoreHandle_t press, paired;
-static bool joined;
+static uint8_t phone[6]; // the one that mirrors, or zeros
+static volatile bool failed;
 
 static void pressed(void) { xSemaphoreGive(press); }
 
-// This is a test: every phone finds a freshly started board.
+// Only for a new home Wi-Fi: our own network must then move to its channel.
 static void again(void) {
     ESP_LOGI(TAG, "starting again");
     vTaskDelay(pdMS_TO_TICKS(300));
@@ -33,13 +34,14 @@ static void again(void) {
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
         ip_event_ap_staipassigned_t *e = data;
-        if (air_busy()) {
+        if (air_busy() || sink_busy()) {
+            uint16_t aid;
             ESP_LOGW(TAG, "a phone wants to connect, but another device is here");
-            esp_wifi_deauth_sta(0);
+            if (!esp_wifi_ap_get_sta_aid(e->mac, &aid) && aid) esp_wifi_deauth_sta(aid);
             return;
         }
         ESP_LOGI(TAG, "STEP 5: the phone has address " IPSTR, IP2STR(&e->ip));
-        joined = true;
+        memcpy(phone, e->mac, 6);
         p2p_listen(false);
         sink_start(e->ip.addr);
         return;
@@ -54,13 +56,16 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     case WIFI_EVENT_AP_STADISCONNECTED: {
         wifi_event_ap_stadisconnected_t *e = data;
         ESP_LOGI(TAG, MACSTR " left, reason %d", MAC2STR(e->mac), e->reason);
-        if (joined) again(); // it also leaves once between the pairing and the joining
+        if (!memcmp(phone, e->mac, 6)) { // a phone also leaves once between the pairing and the joining
+            memset(phone, 0, 6);
+            sink_left();
+        }
         break;
     }
     case WIFI_EVENT_AP_WPS_RG_SUCCESS: ESP_LOGI(TAG, "STEP 3: push button pairing done"); xSemaphoreGive(paired); break;
-    case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); again(); break;
-    case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); again(); break;
-    case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); again(); break;
+    case WIFI_EVENT_AP_WPS_RG_FAILED: ESP_LOGE(TAG, "push button pairing failed, reason %d", ((wifi_event_ap_wps_rg_fail_reason_t *)data)->reason); failed = true; break;
+    case WIFI_EVENT_AP_WPS_RG_TIMEOUT: ESP_LOGE(TAG, "push button pairing timed out"); failed = true; break;
+    case WIFI_EVENT_AP_WPS_RG_PBC_OVERLAP: ESP_LOGE(TAG, "two devices pair at once"); failed = true; break;
     }
 }
 
@@ -136,6 +141,11 @@ void app_main(void) {
     for (;;) {
         if (xSemaphoreTake(press, pdMS_TO_TICKS(20)))
             ESP_LOGI(TAG, "STEP 2: a phone asks to join; button pressed: %s", esp_err_to_name(esp_wifi_ap_wps_start(NULL)));
+        if (failed) {
+            failed = false;
+            esp_wifi_ap_wps_disable();
+            xSemaphoreGive(paired);
+        }
         if (xSemaphoreTake(paired, 0)) { // ESP-IDF turns WPS off after a success, and its element goes from the beacon
             vTaskDelay(pdMS_TO_TICKS(150));
             p2p_paired();

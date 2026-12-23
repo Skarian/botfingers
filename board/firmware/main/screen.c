@@ -125,7 +125,7 @@ void screen_clear(void) {
     while (came != done) vTaskDelay(1);
     xSemaphoreTake(picture, portMAX_DELAY);
     dec_new(pictures[0], pictures[1], PICTURE);
-    broken = false;
+    broken = want_key = false;
     xSemaphoreGive(picture);
 }
 
