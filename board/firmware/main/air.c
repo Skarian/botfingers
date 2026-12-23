@@ -20,16 +20,33 @@ static const char *TAG = "air";
 #define PORT 7000
 #define SILENCE_US 10000000 // the sender says something every 2 s
 #define CLOCK_US 3000000    // how often it must be asked for the time, as UxPlay does
-#define BEHIND 3            // pictures that may wait for the decoder; then the sender has to wait, and leaves some out
+#define BEHIND 1            // pictures that may wait for the decoder; then the sender has to wait, and leaves some out
+// Every picture must be decoded, as each builds on the one before, and a sender can't be asked for a new start. While all
+// of the screen moves one takes 0.2 to 0.5 s: with more of them a second, what the agent gets to see is over a second old.
+#define FPS 5
 
 static char id[18];
-static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, .timing_port = 7010, .video_port = 7100, .sound_ports = {7011, 7012}, .fps = 30};
+static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, .timing_port = 7010, .video_port = 7100, .sound_ports = {7011, 7012}, .fps = FPS};
 static int talk = -1, video = -1, clock_socket;
 static uint32_t sender;
 static uint16_t clock_port;
 static volatile bool showing;
+static int64_t ahead;          // the sender's clock before ours, in us
+static bool knows_clock;
+static _Atomic int64_t taken;  // when the sender took the last picture that is here, by our clock
+static int64_t slowest;        // from there to here, since the last report
 
 bool air_busy(void) { return showing; }
+
+// The answers about the clock count from 1900, the pictures' times do not.
+static int64_t in_us(uint64_t t) { return (t >> 32) % 2208988800u * 1000000LL + ((t & UINT32_MAX) * 1000000 >> 32); }
+
+// Waits until a picture is here that was taken no more than one picture's time before now. A second at most: a sender may
+// send less while nothing changes.
+void air_catch_up(void) {
+    int64_t now = esp_timer_get_time();
+    while (showing && knows_clock && taken < now - 1000000 / FPS && esp_timer_get_time() - now < 1000000) vTaskDelay(pdMS_TO_TICKS(10));
+}
 
 static uint8_t aes_key[16];
 void air_key(const uint8_t key[16]) { memcpy(aes_key, key, 16); }
@@ -76,6 +93,7 @@ static void end(const char *why) {
     shut(&talk);
     shut(&video);
     clock_port = 0;
+    knows_clock = false;
     if (!showing) return;
     showing = false;
     screen_clear();
@@ -124,7 +142,13 @@ static bool watch(bool *full, int *bytes) {
         if (!want) return false;
         int n = recv(video, p, want, MSG_DONTWAIT);
         if (n < 0 && errno == EAGAIN) return true;
+        uint64_t last = air_time();
         if (n <= 0 || !air_got(n)) return false;
+        if (air_time() != last && knows_clock) {
+            int64_t now = esp_timer_get_time();
+            taken = in_us(air_time()) - ahead;
+            if (now - taken > slowest) slowest = now - taken;
+        }
         *bytes += n;
     }
     return true;
@@ -185,7 +209,14 @@ static void work(void *arg) {
         }
         if (FD_ISSET(clock_socket, &ready)) {
             int n = recv(clock_socket, said, sizeof said, MSG_DONTWAIT);
-            if (n >= 32) memcpy(ask + 8, said + 24, 8);
+            if (n >= 32) {
+                memcpy(ask + 8, said + 24, 8);
+                uint32_t v[2];
+                memcpy(v, said + 24, 8);
+                int64_t a = in_us((uint64_t)ntohl(v[0]) << 32 | ntohl(v[1])) - now;
+                if (!knows_clock || a > ahead) ahead = a; // the fastest answer is the closest
+                knows_clock = true;
+            }
         }
         for (int i = 0; i < 2; i++)
             if (FD_ISSET(sound[i], &ready))
@@ -207,8 +238,8 @@ static void work(void *arg) {
         if (video < 0) full = false;
         if (talk >= 0 && now - heard > SILENCE_US) end("it is silent");
         if (now - since >= 2000000) {
-            if (bytes) ESP_LOGI(TAG, "%d kbit/s, %d waits for room, %u skips; home %d dBm", (int)(bytes * 8LL * 1000 / (now - since)), waits, (unsigned)air_skips(), home_signal());
-            bytes = waits = 0;
+            if (bytes) ESP_LOGI(TAG, "%d kbit/s, %d waits for room, %u skips; pictures at most %d ms old; home %d dBm", (int)(bytes * 8LL * 1000 / (now - since)), waits, (unsigned)air_skips(), (int)(slowest / 1000), home_signal());
+            bytes = waits = slowest = 0;
             since = now;
         }
     }

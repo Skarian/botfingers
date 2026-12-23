@@ -127,6 +127,11 @@ pub unsafe extern "C" fn air_got(len: usize) -> bool {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn air_time() -> u64 {
+    (*addr_of_mut!(VIDEO)).taken
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn air_skips() -> u32 {
     (*addr_of_mut!(VIDEO)).skips
 }

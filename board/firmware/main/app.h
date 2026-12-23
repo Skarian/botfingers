@@ -29,6 +29,7 @@ bool sink_busy(void);
 // AirPlay, over the home Wi-Fi.
 void air_start(void);
 bool air_busy(void);
+void air_catch_up(void);
 
 // The picture.
 void screen_start(void);
@@ -50,11 +51,13 @@ void touch_forget(const uint8_t address[7]);
 
 // The devices that the agent has registered (devices.c). What went wrong, or NULL.
 void devices_start(void);
-const char *devices_register(const char *json); // the one that is here: {"name", "info", "defaultOrientation"}
+const char *devices_register(const char *json); // the one that is here: {"name", "info", "defaultOrientation", "waitMs"}; what is left out stays
 const char *devices_connect(const char *name);
 const char *devices_remove(const char *name);
 char *devices_list(void); // JSON, to be freed
 const char *devices_orientation(const char *name); // until the mirroring ends, instead of the default
+#define WAIT_MOST 15000 // ms
+int devices_wait(const char *line); // from the end of this action to its picture, in ms
 void devices_session_over(void);
 bool devices_know(const uint8_t address[7]);
 const char *devices_turn(int *turn); // of the one that is here: how many quarter turns the picture is from its touch screen

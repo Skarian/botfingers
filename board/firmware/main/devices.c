@@ -20,8 +20,18 @@ typedef struct {
     uint8_t address[7]; // of Bluetooth, its type first
     int8_t turn;        // see turns
     char name[33], info[513]; // no name: this place is free
+    uint16_t wait[11];        // see waits
 } device;
 EXT_RAM_BSS_ATTR static device all[MOST];
+
+// How long after each kind of action its picture is taken, in ms, unless the agent says otherwise for a device or for a
+// single action. A swipe stops dead, a flicked list glides on. From an iPad Air (2026-12-22); of a
+// Galaxy S23+ only this is known: 146 of 154 actions of all kinds had ended after 1000.
+static const struct { const char *kind; uint16_t ms; } waits[] = {
+    {"tap", 1000}, {"hold", 1000}, {"swipe", 300}, {"flick", 2000}, {"drag", 1000}, {"pinch", 1000}, {"turn", 1000},
+    {"type", 1000}, {"key", 1000}, {"home", 1500}, {"back", 1000}};
+#define KINDS (sizeof waits / sizeof *waits)
+_Static_assert(KINDS == sizeof all->wait / sizeof *all->wait, "one for each");
 
 // How many quarter turns the picture is from the touch screen. "none" is for a device whose touch screen turns with it.
 static const struct { const char *name; int8_t turn; } turns[] = {
@@ -54,6 +64,27 @@ static device *with_name(const char *name) {
 static device *here(void) {
     uint8_t a[7];
     return touch_device(a) ? with_address(a) : NULL;
+}
+
+int devices_wait(const char *line) {
+    device *d = here();
+    size_t n = strcspn(line, " ");
+    for (int i = 0; i < KINDS; i++)
+        if (n == strlen(waits[i].kind) && !strncmp(line, waits[i].kind, n)) return d ? d->wait[i] : waits[i].ms;
+    return 0;
+}
+
+// Takes the times in `j`, such as {"flick": 3000}. Returns what is wrong.
+static const char *set_waits(const cJSON *j, uint16_t to[KINDS]) {
+    for (const cJSON *w = j ? j->child : NULL; w; w = w->next) {
+        int i = 0;
+        while (i < KINDS && strcmp(w->string ?: "", waits[i].kind)) i++;
+        if (i == KINDS) return "waitMs is for tap, hold, swipe, flick, drag, pinch, turn, type, key, home and back";
+        double ms = cJSON_GetNumberValue(w);
+        if (!(ms >= 0 && ms <= WAIT_MOST)) return "each waitMs is 0 to 15000";
+        to[i] = ms;
+    }
+    return NULL;
 }
 
 bool devices_know(const uint8_t address[7]) { return with_address(address); }
@@ -95,30 +126,38 @@ void devices_start(void) {
     nvs_close(h);
 }
 
+// What is left out stays as it was, or is the usual.
 static const char *add(const char *body) {
     uint8_t a[7];
     if (!touch_device(a)) return "no device is connected over Bluetooth: it must be here to be registered";
     static char wrong[96];
-    cJSON *j = cJSON_Parse(body);
-    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name")), *info = cJSON_GetStringValue(cJSON_GetObjectItem(j, "info"));
-    int8_t turn;
-    const char *e = NULL;
-    device *d = with_address(a), *same = name ? with_name(name) : NULL;
+    EXT_RAM_BSS_ATTR static device new;
+    device *d = with_address(a);
+    memset(&new, 0, sizeof new);
+    if (d) new = *d;
+    else for (int i = 0; i < KINDS; i++) new.wait[i] = waits[i].ms;
+    memcpy(new.address, a, 7);
+    cJSON *j = cJSON_Parse(body), *turn = cJSON_GetObjectItem(j, "defaultOrientation");
+    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name")) ?: new.name;
+    const char *info = cJSON_GetStringValue(cJSON_GetObjectItem(j, "info")) ?: new.info;
+    device *same = with_name(name);
+    const char *e = set_waits(cJSON_GetObjectItem(j, "waitMs"), new.wait);
     for (device *f = all; !d && f < all + MOST; f++)
         if (!*f->name) d = f;
-    if (!name || !*name || strlen(name) >= sizeof d->name) e = "it needs a name of up to 32 bytes";
-    else if (!info || !*info || strlen(info) >= sizeof d->info) e = "it needs info of up to 512 bytes: what device it is";
-    else if (!turn_named(cJSON_GetStringValue(cJSON_GetObjectItem(j, "defaultOrientation")), &turn)) e = "it needs a defaultOrientation: " ORIENTATIONS;
+    if (e) {}
+    else if (!cJSON_IsObject(j)) e = "this is not JSON";
+    else if (!*name || strlen(name) >= sizeof new.name) e = "it needs a name of up to 32 bytes";
+    else if (!*info || strlen(info) >= sizeof new.info) e = "it needs info of up to 512 bytes: what device it is";
+    else if ((turn || !*new.name) && !turn_named(cJSON_GetStringValue(turn), &new.turn)) e = "it needs a defaultOrientation: " ORIENTATIONS;
     else if (same && same != d) e = "another device has this name";
     else if (!d) snprintf(wrong, sizeof wrong, "there are %d devices already: remove one first", MOST), e = wrong;
     if (!e) {
-        memcpy(d->address, a, 7);
-        d->turn = turn;
-        strcpy(d->name, name);
-        strcpy(d->info, info);
-        session = UNSET;
+        if (turn) session = UNSET;
+        if (name != new.name) strcpy(new.name, name);
+        if (info != new.info) strcpy(new.info, info);
+        *d = new;
         save();
-        ESP_LOGI(TAG, "registered \"%s\", %s", d->name, turn_name(turn));
+        ESP_LOGI(TAG, "registered \"%s\", %s", d->name, turn_name(d->turn));
     }
     cJSON_Delete(j);
     return e;
@@ -173,6 +212,8 @@ char *devices_list(void) {
         cJSON_AddStringToObject(o, "name", d->name);
         cJSON_AddStringToObject(o, "info", d->info);
         cJSON_AddStringToObject(o, "defaultOrientation", turn_name(d->turn));
+        cJSON *w = cJSON_AddObjectToObject(o, "waitMs");
+        for (int i = 0; i < KINDS; i++) cJSON_AddNumberToObject(w, waits[i].kind, d->wait[i]);
         cJSON_AddBoolToObject(o, "connected", d == now);
         if (d == now) cJSON_AddStringToObject(o, "orientation", turn_name(session == UNSET ? d->turn : session));
         cJSON_AddItemToArray(l, o);

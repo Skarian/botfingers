@@ -41,6 +41,8 @@ pub struct Video {
     sets_len: usize,
     /// How often the sender went on in the key stream without sending.
     pub skips: u32,
+    /// When the sender took the last whole picture, by its own clock: seconds, and 32 bits of a fraction.
+    pub taken: u64,
 }
 
 const CODE: [u8; 4] = [0, 0, 0, 1];
@@ -49,7 +51,7 @@ const SETS: u8 = 1;
 
 impl Video {
     pub const fn new(first: [u8; 16]) -> Self {
-        Video { first, at: 0, head: [0; HEADER], size: 0, have: 0, in_body: false, small: [0; 512], sets: [0; 256], sets_len: 0, skips: 0 }
+        Video { first, at: 0, head: [0; HEADER], size: 0, have: 0, in_body: false, small: [0; 512], sets: [0; 256], sets_len: 0, skips: 0, taken: 0 }
     }
 
     pub fn want(&mut self) -> Want<'_> {
@@ -92,6 +94,7 @@ impl Video {
                     return Got::Lost;
                 }
                 self.sets_len = 0;
+                self.taken = u64::from_le_bytes(core::array::from_fn(|i| self.head[8 + i]));
                 Got::Picture(len)
             }
             SETS => {

@@ -35,6 +35,7 @@ void air_video(void); // a connection is there
 uint8_t *air_want(size_t *len);
 // So many have come. False: hang up.
 bool air_got(size_t len);
+uint64_t air_time(void); // when the sender took the last whole picture, by its own clock: seconds, and 32 bits of a fraction
 uint32_t air_skips(void); // how often the sender went on in the key stream without sending
 
 // It calls these, which the program must have: AES-128 in counter mode, from this counter on.
