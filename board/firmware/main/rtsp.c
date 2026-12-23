@@ -55,7 +55,9 @@ static const char *const capability[][2] = {
     // Baseline and high profile, level 3.1. CEA: 640x480p60 (every phone must have it) and 1280x720p24 (p30 leaves the decoder no time to catch up). VESA: 800x600p30.
     // Handheld: 800x480, 854x480, 864x480, 640x360, 960x540 and 848x480, all p30.
     {"wfd_video_formats", "28 00 02 01 00008001 00000001 00000555 00 0000 0000 00 none none"},
-    {"wfd_audio_codecs", "LPCM 00000002 00"},
+    // Sound is not used, but Android ends a session without any. LPCM (48 kHz, stereo), which every phone must have, was half of
+    // all that an S23+ sent; AAC is a tenth of that.
+    {"wfd_audio_codecs", "AAC 00000001 00, LPCM 00000002 00"},
     {"wfd_client_rtp_ports", "RTP/AVP/UDP;unicast 1028 0 mode=play"},
     {"wfd_content_protection", "none"},
     {"wfd_display_edid", "none"},
