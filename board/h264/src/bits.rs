@@ -111,12 +111,18 @@ impl<'a> Bits<'a> {
     pub fn overrun(&self) -> bool {
         self.at() > self.end
     }
-    /// Skips to a whole byte and takes `out.len()` bytes.
-    pub fn bytes(&mut self, out: &mut [u8]) {
+    /// How many bits beyond the end it is, or before it if negative.
+    pub fn past_end(&self) -> i32 {
+        self.at() as i32 - self.end as i32
+    }
+    /// Skips to a whole byte.
+    pub fn to_byte(&mut self) {
         let odd = self.at() % 8;
         if odd != 0 {
             self.skip(8 - odd as u32);
         }
+    }
+    pub fn bytes(&mut self, out: &mut [u8]) {
         for o in out {
             *o = self.u(8) as u8;
         }

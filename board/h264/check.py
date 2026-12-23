@@ -1,9 +1,9 @@
 """Compares the decoder with ffmpeg, picture by picture: check.py [CLIP.h264 ...]
 Without clips it makes its own, which use everything the decoder knows. Needs ffmpeg with libx264."""
-import pathlib, subprocess, sys, tempfile
+import itertools, pathlib, subprocess, sys, tempfile
 
 here = pathlib.Path(__file__).parent
-BASE = "cabac=0:ref=1:bframes=0:weightp=0:threads=1:sliced-threads=0:partitions=all:8x8dct=1"
+BASE = "ref=1:bframes=0:weightp=0:threads=1:sliced-threads=0:partitions=all:8x8dct=1"
 CLIPS = {
     "test picture": ("testsrc2=s=640x368:r=30", "subme=9:me=umh:crf=20:keyint=20"),
     "low quality": ("testsrc2=s=640x368:r=30", "crf=45:keyint=25"),
@@ -43,23 +43,24 @@ with tempfile.TemporaryDirectory() as t:
     for clip in sys.argv[1:]:
         good &= check(pathlib.Path(clip).name, clip, work)
     if not sys.argv[1:]:
-        for name, (source, options) in CLIPS.items():
+        for dense, (name, (source, options)) in itertools.product((0, 1), CLIPS.items()):
             clip = work / "clip.h264"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-t", "1.5", "-pix_fmt", "yuv420p",
-                            "-c:v", "libx264", "-x264-params", f"{BASE}:{options}", clip], check=True)
-            good &= check(name, clip, work)
+                            "-c:v", "libx264", "-x264-params", f"{BASE}:cabac={dense}:{options}", clip], check=True)
+            good &= check(name + (", dense" if dense else ""), clip, work)
         # Damaged data may give wrong pictures, but must never crash or hang.
         import random
         rnd = random.Random(1)
         source = CLIPS["zoom"]
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", source[0], "-t", "1", "-pix_fmt", "yuv420p",
-                        "-c:v", "libx264", "-x264-params", f"{BASE}:{source[1]}:keyint=5", clip], check=True)
-        whole = clip.read_bytes()
-        for _ in range(300):
-            d = bytearray(whole)
-            for _ in range(rnd.choice([1, 5, 100])):
-                d[rnd.randrange(len(d))] = rnd.randrange(256)
-            clip.write_bytes(d)
-            decode(clip, work / "ours.yuv")
-        print("ok    300 damaged clips")
+        for dense in (0, 1):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", source[0], "-t", "1", "-pix_fmt", "yuv420p", "-c:v",
+                            "libx264", "-x264-params", f"{BASE}:cabac={dense}:{source[1]}:keyint=5", clip], check=True)
+            whole = clip.read_bytes()
+            for _ in range(300):
+                d = bytearray(whole)
+                for _ in range(rnd.choice([1, 5, 100])):
+                    d[rnd.randrange(len(d))] = rnd.randrange(256)
+                clip.write_bytes(d)
+                decode(clip, work / "ours.yuv")
+            print("ok    300 damaged clips" + (", dense" if dense else ""))
 sys.exit(not good)

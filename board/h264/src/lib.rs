@@ -1,5 +1,5 @@
-//! An H.264 decoder for screens sent over Miracast: progressive, CAVLC, one reference picture, no
-//! B slices. That is what a Galaxy S23+ and Windows send. Anything else is refused.
+//! An H.264 decoder for mirrored screens: progressive, each picture built on the last one, no B slices.
+//! That is what a Galaxy S23+ and Windows (Miracast) and an iPad (AirPlay) send. Anything else is refused.
 //!
 //! A screen mostly stands still, so a macroblock that does not change must cost nothing. There are
 //! two pictures: the last one and the one being made, which still holds the picture before the last.
@@ -10,6 +10,7 @@
 
 mod bits;
 mod cavlc;
+mod dense;
 mod line;
 mod painter;
 mod pixels;
@@ -35,10 +36,11 @@ pub struct WorkMemory {
     canvas: Canvas,
     line: Line,
     stale: Stale,
+    states: dense::States,
 }
 impl WorkMemory {
     pub const fn new() -> Self {
-        WorkMemory { notes: Notes::new(), canvas: Canvas::new(), line: Line::new(), stale: Stale([const { AtomicU8::new(1) }; MAX_BLOCKS]) }
+        WorkMemory { notes: Notes::new(), canvas: Canvas::new(), line: Line::new(), states: [0; dense::COUNT], stale: Stale([const { AtomicU8::new(1) }; MAX_BLOCKS]) }
     }
     fn reset(&mut self) {
         self.stale.0.iter_mut().for_each(|s| *s.get_mut() = 1);
@@ -75,10 +77,12 @@ struct Sps {
     order_type: u32,
     order_bits: u32,
     order_zero: bool,
+    many: bool, // older pictures than the last one are kept as well
 }
 
 #[derive(Clone, Copy, Default)]
 struct Pps {
+    dense: bool,
     order_present: bool,
     qp: i32,
     chroma_qp: [i32; 2],
@@ -96,6 +100,9 @@ pub struct Decoder<'a> {
     pps: Option<Pps>,
     size: Size,
     ready: bool, // `last` is good to build on
+    /// What the stream calls the last picture: its long-term number, or none for an ordinary one.
+    long: Option<u32>,
+    alone: bool, // no older picture is kept beside the last one
     frame_num: u32,
     is_reference: bool,
     slice_no: u8,
@@ -145,6 +152,8 @@ impl<'a> Decoder<'a> {
             pps: None,
             size: Size::default(),
             ready: false,
+            long: None,
+            alone: true,
             frame_num: 0,
             is_reference: true,
             slice_no: 0,
@@ -225,9 +234,7 @@ impl<'a> Decoder<'a> {
             }
             _ => {}
         }
-        if b.ue() > 1 {
-            return Err(Unsupported("more than one reference picture"));
-        }
+        s.many = b.ue() > 1;
         b.flag();
         s.wide = (b.ue() as usize).saturating_add(1);
         s.high = (b.ue() as usize).saturating_add(1);
@@ -262,9 +269,7 @@ impl<'a> Decoder<'a> {
     fn read_pps(&mut self, b: &mut Bits) -> Result<(), Error> {
         b.ue();
         b.ue();
-        if b.flag() {
-            return Err(Unsupported("CABAC"));
-        }
+        let dense = b.flag();
         let order_present = b.flag();
         if b.ue() != 0 {
             return Err(Unsupported("slice groups"));
@@ -280,7 +285,7 @@ impl<'a> Decoder<'a> {
         let qp = 26 + b.se();
         b.se();
         let offset = b.se();
-        let mut p = Pps { order_present, qp, chroma_qp: [offset; 2], smooth_control: b.flag(), has8x8: false };
+        let mut p = Pps { dense, order_present, qp, chroma_qp: [offset; 2], smooth_control: b.flag(), has8x8: false };
         if b.flag() {
             return Err(Unsupported("constrained intra prediction"));
         }
@@ -350,18 +355,39 @@ impl<'a> Decoder<'a> {
             if b.flag() && b.ue() != 0 {
                 return Err(Unsupported("more than one reference picture"));
             }
-            if b.flag() {
-                while b.ue() < 3 {
-                    b.ue(); // with one reference picture there is nothing to reorder
+            let last = if b.flag() {
+                // Only the first name counts, as only one picture is used.
+                let first = (b.ue(), b.ue());
+                while !b.overrun() && b.ue() != 3 {
+                    b.ue();
+                }
+                first == self.long.map_or((0, 0), |n| (2, n))
+            } else {
+                self.long.is_none()
+            };
+            if !last && !self.alone {
+                return Err(Unsupported("an older reference picture"));
+            }
+        }
+        // How older pictures are kept does not matter here, only what this one will be called.
+        let mut long = None;
+        if is_reference && key {
+            b.u(1);
+            long = b.flag().then_some(0);
+        } else if is_reference && b.flag() {
+            loop {
+                match b.ue() {
+                    0 => break,
+                    1 | 2 | 4 => _ = b.ue(),
+                    3 => _ = (b.ue(), b.ue()),
+                    6 => long = Some(b.ue()),
+                    _ => return Err(Unsupported("a reset of the reference pictures")),
                 }
             }
         }
-        if is_reference {
-            if key {
-                b.u(2);
-            } else if b.flag() && b.ue() != 0 {
-                return Err(Unsupported("reference picture commands"));
-            }
+        let table = if pps.dense && p { (b.ue() as usize).saturating_add(1) } else { 0 };
+        if table > 3 {
+            return Err(Damaged);
         }
         let qp = pps.qp.saturating_add(b.se());
         let mut s = Slice { p, qp, smooth: 0, alpha: 0, beta: 0, has8x8: pps.has8x8, chroma_qp: pps.chroma_qp };
@@ -380,7 +406,7 @@ impl<'a> Decoder<'a> {
         let (from, to) = if self.last == 0 { (&*one[0], &mut *two[0]) } else { (&*two[0], &mut *one[0]) };
         let total = sps.wide * sps.high;
         let from = Picture { d: &from[..total * 384], wide: sps.wide, high: sps.high };
-        let WorkMemory { notes, canvas, line, stale } = &mut *self.f;
+        let WorkMemory { notes, canvas, line, stale, states } = &mut *self.f;
         let (writer, mut jobs) = line.open();
         let to = &mut to[..total * 384];
         // SAFETY: `to` is as large as `from`, and outlives both.
@@ -389,7 +415,12 @@ impl<'a> Decoder<'a> {
         let (mut end, mut good) = (None, true);
         self.team.both(
             // Dropping the reader tells the painter that no more is coming.
-            &mut || end = reader.take().and_then(|mut r| r.slice(b, total)),
+            &mut || {
+                end = reader.take().and_then(|mut r| match pps.dense {
+                    true => r.dense_slice(&mut dense::Dense::new(b, states, table, s.qp), total),
+                    false => r.slice(b, total),
+                })
+            },
             &mut || jobs.each(|h, d| good = good && painter.paint(h, d).is_some()),
         );
         let at = end.filter(|_| good).ok_or(Damaged)?;
@@ -402,6 +433,8 @@ impl<'a> Decoder<'a> {
         self.shown = 1 - self.last;
         if is_reference {
             self.last = self.shown;
+            self.long = long;
+            self.alone = key || !sps.many;
         }
         Ok(true)
     }

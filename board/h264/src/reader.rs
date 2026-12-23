@@ -5,6 +5,8 @@ use crate::line::*;
 use crate::pixels::BLOCK;
 use crate::{cavlc, words, MAX_WIDE};
 
+mod dense;
+
 #[derive(Clone, Copy)]
 pub struct Slice {
     pub p: bool,
@@ -25,6 +27,9 @@ struct Info {
     still: bool,
     qp: u8,
     filled: u8, // which of the four 4x4 blocks at this edge have coefficients
+    // Only for a dense stream, see reader/dense.rs.
+    marks: u8,
+    cbp: u8,
 }
 
 /// One side of a macroblock: what neighbours need of its bottom row or right column.
@@ -35,6 +40,7 @@ struct Side {
     count: [u8; 4],
     mode: [i8; 4], // of the 4x4 blocks; 2 for every other kind of macroblock
     count_c: [[u8; 2]; 2],
+    shift: [[u8; 2]; 4], // what was sent of the vectors: only for a dense stream
     info: Info,
 }
 const SIDE: Side = Side {
@@ -42,7 +48,8 @@ const SIDE: Side = Side {
     count: [0; 4],
     mode: [2; 4],
     count_c: [[0; 2]; 2],
-    info: Info { slice: 255, intra: false, still: false, qp: 0, filled: 0 },
+    shift: [[0; 2]; 4],
+    info: Info { slice: 255, intra: false, still: false, qp: 0, filled: 0, marks: 0, cbp: 0 },
 };
 
 /// The macroblock above and to the left: only its last vector matters.
@@ -166,6 +173,10 @@ pub struct Reader<'a> {
     near: u8, // which neighbours are in this slice
     intra: bool,
     parts: bool, // more than one vector
+    // Only for a dense stream.
+    marks: u8,
+    cbp: u8,      // which parts have coefficients
+    new_qp: bool, // the last macroblock changed the quality
 }
 // SAFETY: `job` points into the line that `out` writes to, and `to` lives as long as `from`.
 unsafe impl Send for Reader<'_> {}
@@ -175,7 +186,7 @@ impl<'a> Reader<'a> {
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn new(n: &'a mut Notes, stale: &'a Stale, from: &'a [u8], to: *mut u8, mut out: Writer<'a>, wide: usize, first: usize, s: Slice, slice: u8) -> Self {
         let job = out.room();
-        Reader { n, stale, from, to, out, job, len: 0, wide, x: first % wide, y: first / wide, at: first, s, slice, near: 0, intra: false, parts: false }
+        Reader { n, stale, from, to, out, job, len: 0, wide, x: first % wide, y: first / wide, at: first, s, slice, near: 0, intra: false, parts: false, marks: 0, cbp: 0, new_qp: false }
     }
     #[inline(always)]
     fn h(&self) -> &Head {
@@ -197,7 +208,7 @@ impl<'a> Reader<'a> {
                 if skip > total - self.at {
                     return None;
                 }
-                self.skip(skip);
+                (0..skip).for_each(|_| self.skip());
                 if !b.more() {
                     break;
                 }
@@ -228,6 +239,8 @@ impl<'a> Reader<'a> {
         self.near = near;
         self.intra = false;
         self.parts = false;
+        self.marks = 0;
+        self.cbp = 0;
         self.len = 0;
         let at = self.at as u16;
         let h = &mut self.job().h;
@@ -301,38 +314,44 @@ impl<'a> Reader<'a> {
             }),
         }
     }
-    fn read_mv(&mut self, b: &mut Bits, (x, y, w, h): Part, side: u8) {
+    /// Its vector is what its neighbours suggest and `shift`.
+    #[inline(always)]
+    fn part(&mut self, (x, y, w, h): Part, side: u8, shift: [i32; 2]) {
         let p = self.predict(x as i32, y as i32, w as i32, side);
-        let mv = [p[0].wrapping_add(b.se() as i16), p[1].wrapping_add(b.se() as i16)];
+        let mv = [p[0].wrapping_add(shift[0] as i16), p[1].wrapping_add(shift[1] as i16)];
         for r in self.job().h.mv.0[y * 4..(y + h) * 4].chunks_exact_mut(4) {
             r[x..x + w].fill(mv);
         }
+        self.note((x, y, w, h));
     }
-    fn part(&mut self, (x, y, w, h): Part) {
+    #[inline(always)]
+    fn note(&mut self, (x, y, w, h): Part) {
         let head = &mut self.job().h;
         head.part.0[head.parts as usize & 15] = (x | y << 2 | (w - 1) << 4 | (h - 1) << 6) as u8;
         head.parts += 1;
     }
 
-    /// Macroblocks the stream says nothing about.
-    fn skip(&mut self, n: usize) {
-        for _ in 0..n {
-            // Between neighbours that stand still it stands still too. Nothing is left to do for it
-            // when the picture already has it.
-            let (l, t) = (&mut self.n.left.info, &mut self.n.above[self.x].info);
-            let rests = |i: &Info| i.still && i.slice == self.slice;
-            if self.x > 0 && rests(l) && rests(t) && !self.stale.get(self.at) {
-                self.n.corner = Corner { info: *t, mv: [0; 2] };
-                (l.qp, t.qp) = (self.s.qp as u8, self.s.qp as u8);
-                self.advance();
-            } else {
-                self.skipped();
+    /// A macroblock the stream says nothing about.
+    #[inline(always)]
+    fn skip(&mut self) {
+        // Between neighbours that stand still it stands still too. Nothing is left to do for it
+        // when the picture already has it.
+        let (l, t) = (&mut self.n.left.info, &mut self.n.above[self.x].info);
+        let rests = |i: &Info| i.still && i.slice == self.slice;
+        if self.x > 0 && rests(l) && rests(t) && !self.stale.get(self.at) {
+            self.n.corner = Corner { info: *t, mv: [0; 2] };
+            for i in [l, t] {
+                (i.qp, i.marks, i.cbp) = (self.s.qp as u8, dense::SKIPPED, 0);
             }
+            self.advance();
+        } else {
+            self.skipped();
         }
     }
     /// It moves with its neighbours.
     fn skipped(&mut self) {
         self.begin();
+        self.marks = dense::SKIPPED;
         let mv = match (self.neighbour(-1, 0), self.neighbour(0, -1)) {
             (Some(a), Some(b)) if a != (false, [0; 2]) && b != (false, [0; 2]) => self.predict(0, 0, 4, 0),
             _ => [0; 2],
@@ -345,7 +364,7 @@ impl<'a> Reader<'a> {
         if mv == [0; 2] {
             self.still();
         } else {
-            self.part((0, 0, 4, 4));
+            self.note((0, 0, 4, 4));
             self.finish(Kind::Moved);
         }
     }
@@ -371,7 +390,7 @@ impl<'a> Reader<'a> {
 
     /// Leaves behind what the next macroblocks need.
     fn leave(&mut self, still: bool) {
-        let info = Info { slice: self.slice, intra: self.intra, still, qp: self.s.qp as u8, filled: 0 };
+        let info = Info { slice: self.slice, intra: self.intra, still, qp: self.s.qp as u8, filled: 0, marks: self.marks, cbp: self.cbp };
         // SAFETY: as in `h`.
         let h = unsafe { &(*self.job).h };
         let (l, t) = (&mut self.n.left, &mut self.n.above[self.x]);
@@ -395,6 +414,10 @@ impl<'a> Reader<'a> {
         for i in 0..2 {
             let c = &h.count_c.0[i];
             (l.count_c[i], t.count_c[i]) = ([c[1], c[3]], [c[2], c[3]]);
+        }
+        if self.marks & dense::EIGHTS != 0 {
+            let has = |i: usize| self.cbp >> i & 1;
+            (l.count, t.count) = ([has(1), has(1), has(3), has(3)], [has(2), has(2), has(3), has(3)]);
         }
     }
 
@@ -452,10 +475,7 @@ impl<'a> Reader<'a> {
             }
             kind -= 5;
         }
-        self.intra = true;
-        let h = &mut self.job().h;
-        h.mv.0 = [[0; 2]; 16];
-        h.modes.0 = [2; 16];
+        self.start_intra();
         match kind {
             0 => self.intra_small(b),
             1..=24 => self.intra_large(b, kind - 1),
@@ -464,34 +484,16 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn start_intra(&mut self) {
+        self.intra = true;
+        let h = &mut self.job().h;
+        h.mv.0 = [[0; 2]; 16];
+        h.modes.0 = [2; 16];
+    }
+
     fn inter(&mut self, b: &mut Bits, kind: u32) -> Option<()> {
-        self.job().h.modes.0 = [2; 16];
-        self.parts = kind != 0;
-        let mut small = false; // parts smaller than 8x8 exclude the 8x8 transform
-        if kind < 3 {
-            let halves: &[(Part, u8)] = match kind {
-                0 => &[((0, 0, 4, 4), 0)],
-                1 => &[((0, 0, 4, 2), 2), ((0, 2, 4, 2), 1)],
-                _ => &[((0, 0, 2, 4), 1), ((2, 0, 2, 4), 3)],
-            };
-            for &(part, side) in halves {
-                self.read_mv(b, part, side);
-                self.part(part);
-            }
-        } else {
-            let kinds: [u32; 4] = core::array::from_fn(|_| b.ue());
-            for (i, kind) in kinds.into_iter().enumerate() {
-                let (w, h) = *[(2, 2), (2, 1), (1, 2), (1, 1)].get(kind as usize)?;
-                small |= kind != 0;
-                for y in (0..2).step_by(h) {
-                    for x in (0..2).step_by(w) {
-                        let part = (i % 2 * 2 + x, i / 2 * 2 + y, w, h);
-                        self.read_mv(b, part, 0);
-                        self.part(part);
-                    }
-                }
-            }
-        }
+        let kinds = if kind < 3 { [0; 4] } else { core::array::from_fn(|_| b.ue()) };
+        let small = self.vectors(kind, kinds, |_, _| Some([b.se(), b.se()]))?;
         let cbp = *CBP_INTER.get(b.ue() as usize)?;
         if cbp == 0 && kind == 0 && self.h().mv.0[0] == [0; 2] {
             self.still();
@@ -499,6 +501,37 @@ impl<'a> Reader<'a> {
         }
         self.job().h.eights = cbp & 15 != 0 && self.s.has8x8 && !small && b.flag();
         self.rest(b, cbp, Kind::Moved)
+    }
+
+    /// Reads the vectors of a macroblock, and says whether one is for a part smaller than 8x8: those exclude the 8x8
+    /// transform. `kinds` are those of its quarters.
+    #[inline(always)]
+    fn vectors(&mut self, kind: u32, kinds: [u32; 4], mut shift: impl FnMut(&mut Self, Part) -> Option<[i32; 2]>) -> Option<bool> {
+        self.job().h.modes.0 = [2; 16];
+        self.parts = kind != 0;
+        if kind < 3 {
+            let halves: &[(Part, u8)] = match kind {
+                0 => &[((0, 0, 4, 4), 0)],
+                1 => &[((0, 0, 4, 2), 2), ((0, 2, 4, 2), 1)],
+                _ => &[((0, 0, 2, 4), 1), ((2, 0, 2, 4), 3)],
+            };
+            for &(part, side) in halves {
+                let s = shift(self, part)?;
+                self.part(part, side, s);
+            }
+            return Some(false);
+        }
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let (w, h) = *[(2, 2), (2, 1), (1, 2), (1, 1)].get(kind as usize)?;
+            for y in (0..2).step_by(h) {
+                for x in (0..2).step_by(w) {
+                    let part = (i % 2 * 2 + x, i / 2 * 2 + y, w, h);
+                    let s = shift(self, part)?;
+                    self.part(part, 0, s);
+                }
+            }
+        }
+        Some(kinds != [0; 4])
     }
 
     /// The quality, all coefficients, and what remains to be done.
@@ -512,7 +545,9 @@ impl<'a> Reader<'a> {
         Some(())
     }
     fn read_qp(&mut self, b: &mut Bits) -> Option<()> {
-        let d = b.se();
+        self.change_qp(b.se())
+    }
+    fn change_qp(&mut self, d: i32) -> Option<()> {
         if !(-26..=25).contains(&d) {
             return None;
         }
@@ -523,6 +558,14 @@ impl<'a> Reader<'a> {
     /// A macroblock predicted in blocks of 4x4 or 8x8.
     fn intra_small(&mut self, b: &mut Bits) -> Option<()> {
         let eights = self.s.has8x8 && b.flag();
+        self.modes(eights, || if b.flag() { None } else { Some(b.u(3) as i8) });
+        self.mode_c(b)?;
+        let cbp = *CBP_INTRA.get(b.ue() as usize)?;
+        self.rest(b, cbp, Kind::Small)
+    }
+    /// How each block is predicted. `other` reads the way if it is not the likely one.
+    #[inline(always)]
+    fn modes(&mut self, eights: bool, mut other: impl FnMut() -> Option<i8>) {
         self.job().h.eights = eights;
         let n = if eights { 2 } else { 1 };
         for i in (0..16).step_by(n * n) {
@@ -531,19 +574,11 @@ impl<'a> Reader<'a> {
             let left = if x > 0 { modes[y * 4 + x - 1] } else if self.near(LEFT) { self.n.left.mode[y] } else { -1 };
             let top = if y > 0 { modes[y * 4 + x - 4] } else if self.near(ABOVE) { self.n.above[self.x].mode[x] } else { -1 };
             let likely = if left < 0 || top < 0 { 2 } else { left.min(top) };
-            let mode = if b.flag() {
-                likely
-            } else {
-                let m = b.u(3) as i8;
-                m + (m >= likely) as i8
-            };
+            let mode = other().map_or(likely, |m| m + (m >= likely) as i8);
             for r in y..y + n {
                 self.job().h.modes.0[r * 4 + x..r * 4 + x + n].fill(mode);
             }
         }
-        self.mode_c(b)?;
-        let cbp = *CBP_INTRA.get(b.ue() as usize)?;
-        self.rest(b, cbp, Kind::Small)
     }
     fn mode_c(&mut self, b: &mut Bits) -> Option<()> {
         self.job().h.mode_c = *[2, 1, 0, 3].get(b.ue() as usize)?;
@@ -561,17 +596,7 @@ impl<'a> Reader<'a> {
         let mut dc = [0i32; 16];
         let nc = self.expect(0, 0);
         if cavlc::block(b, nc, 16, |i, v| dc[ZIGZAG4[i & 15] as usize] = v)? > 0 {
-            for i in 0..4 {
-                hadamard(&mut dc, i * 4, 1);
-            }
-            for i in 0..4 {
-                hadamard(&mut dc, i, 4);
-            }
-            let k = SCALE4[self.s.qp as usize % 6][0] as i32;
-            self.job().h.dc = true;
-            for v in dc {
-                self.number(scaled(v * k, self.s.qp));
-            }
+            self.large_dc(dc);
         }
         if kind >= 12 {
             for i in 0..16 {
@@ -585,12 +610,37 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    fn large_dc(&mut self, mut dc: [i32; 16]) {
+        for i in 0..4 {
+            hadamard(&mut dc, i * 4, 1);
+        }
+        for i in 0..4 {
+            hadamard(&mut dc, i, 4);
+        }
+        let k = SCALE4[self.s.qp as usize % 6][0] as i32;
+        self.job().h.dc = true;
+        for v in dc {
+            self.number(scaled(v * k, self.s.qp));
+        }
+    }
+    fn chroma_dc(&mut self, v: [i32; 4], qp: i32) {
+        let k = (SCALE4[qp as usize % 6][0] as i32) << (qp / 6);
+        let (s, d) = ((v[0] + v[1], v[0] - v[1]), (v[2] + v[3], v[2] - v[3]));
+        for v in [s.0 + d.0, s.1 + d.1, s.0 - d.0, s.1 - d.1] {
+            self.number((v * k) >> 1);
+        }
+    }
+
     /// A macroblock sent as plain pixels.
     fn raw(&mut self, b: &mut Bits) -> Option<()> {
-        for _ in 0..96 {
-            let mut w = [0; 4];
-            b.bytes(&mut w);
-            self.number(i32::from_ne_bytes(w));
+        let mut all = [0; 384];
+        b.to_byte();
+        b.bytes(&mut all);
+        self.pixels(&all)
+    }
+    fn pixels(&mut self, all: &[u8; 384]) -> Option<()> {
+        for w in all.chunks_exact(4) {
+            self.number(i32::from_ne_bytes([w[0], w[1], w[2], w[3]]));
         }
         let h = &mut self.job().h;
         h.count.0 = [16; 16];
@@ -682,11 +732,7 @@ impl<'a> Reader<'a> {
         for qp in qp {
             let mut v = [0i32; 4];
             cavlc::block(b, -1, 4, |i, l| v[i & 3] = l)?;
-            let k = (SCALE4[qp as usize % 6][0] as i32) << (qp / 6);
-            let (s, d) = ((v[0] + v[1], v[0] - v[1]), (v[2] + v[3], v[2] - v[3]));
-            for v in [s.0 + d.0, s.1 + d.1, s.0 - d.0, s.1 - d.1] {
-                self.number((v * k) >> 1);
-            }
+            self.chroma_dc(v, qp);
         }
         if level == 1 {
             return Some(());
