@@ -1,0 +1,18 @@
+[package]
+name = "airplay"
+description = "Receives an iPad's or iPhone's screen over AirPlay, on a microcontroller"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dev-dependencies]
+aes = "0.8"
+ctr = "0.9"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = true
+lto = true
+codegen-units = 1
