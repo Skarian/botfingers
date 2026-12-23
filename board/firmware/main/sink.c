@@ -10,7 +10,6 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "sink";
@@ -29,7 +28,7 @@ static int note_time(const uint8_t *p) { // how late it is, in ms
     static int64_t its, apart, at;
     uint32_t t = (uint32_t)p[4] << 24 | p[5] << 16 | p[6] << 8 | p[7]; // 90 kHz
     int64_t now = esp_timer_get_time();
-    if (!begun || abs((int32_t)(t - before)) > 90000 * 60) begun = false; // another stream
+    if ((int32_t)(t - before) < -90000) begun = false; // its clock began anew
     its += begun ? (int32_t)(t - before) : 0;
     before = t;
     int64_t d = now - its * 100 / 9;
