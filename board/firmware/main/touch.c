@@ -1,7 +1,9 @@
 #include "app.h"
 #include "hands.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -27,11 +29,16 @@ static const char *TAG = "touch";
 
 void ble_store_config_init(void); // has no header
 
-static uint8_t address[6];
 static atomic_int phone = -1; // the connection that takes the reports
-static ble_addr_t owner;      // who may; its type is 255 while there is none
-static ble_addr_t afresh;     // the last one that paired again
 static int64_t pairing_until;
+
+// Each device pairs with an address of its own, and only the address of the one that is wanted is on the air. The others do
+// not see the board: otherwise they keep connecting to it, or ask their users to pair again.
+typedef struct { ble_addr_t who; uint8_t tag; } known; // type 255: nobody
+#define KNOWN 8
+static struct { known all[KNOWN]; uint8_t wanted, next; } kept; // next: the tag for a new device, not used before
+static uint8_t address[6]; // the one with tag 0
+static SemaphoreHandle_t showing;
 static uint16_t inputs[4]; // by report id
 static SemaphoreHandle_t one; // action at a time
 
@@ -93,29 +100,62 @@ static const struct ble_gatt_svc_def services[] = {
 
 static int event(struct ble_gap_event *e, void *arg);
 
+static void address_of(uint8_t tag, uint8_t out[6]) {
+    memcpy(out, address, 6);
+    out[0] ^= tag;
+}
+
+// Is on the air for the device that is wanted, or for a new one, until that is here.
 static void show(void) {
     static const ble_uuid16_t hid[] = {BLE_UUID16_INIT(0x1812), BLE_UUID16_INIT(0x180f)};
     struct ble_hs_adv_fields f = {.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP, .uuids16 = hid, .num_uuids16 = 2,
                                   .uuids16_is_complete = 1, .appearance = 0x03c2, .appearance_is_present = 1}; // a mouse
     struct ble_hs_adv_fields named = {.name = (const uint8_t *)NAME, .name_len = strlen(NAME), .name_is_complete = 1};
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
-    ble_gap_adv_set_fields(&f);
-    ble_gap_adv_rsp_set_fields(&named);
-    // Beside a device that is here, only while another may pair.
-    int32_t ms = phone < 0 ? BLE_HS_FOREVER : (pairing_until - esp_timer_get_time()) / 1000;
-    if (ms <= 0) return;
+    xSemaphoreTake(showing, portMAX_DELAY);
     ble_gap_adv_stop();
-    int e = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, ms, &p, event, NULL);
-    if (e && e != BLE_HS_EALREADY) ESP_LOGE(TAG, "not on the air: %d", e);
+    int64_t left = pairing_until - esp_timer_get_time();
+    const known *w = &kept.all[kept.wanted];
+    if (phone < 0 && (left > 0 || w->who.type != 255)) {
+        uint8_t a[6];
+        address_of(left > 0 ? kept.next : w->tag, a);
+        int e = ble_hs_id_set_rnd(a);
+        ble_gap_adv_set_fields(&f);
+        ble_gap_adv_rsp_set_fields(&named);
+        if (!e) e = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, left > 0 ? left / 1000 + 1 : BLE_HS_FOREVER, &p, event, NULL);
+        if (e) ESP_LOGE(TAG, "not on the air: %d", e);
+    }
+    xSemaphoreGive(showing);
 }
 
-static void remember(const ble_addr_t *who) {
-    owner = *who;
+static void save(void) {
     nvs_handle_t h;
     if (nvs_open("board", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "owner", &owner, sizeof owner);
+    nvs_set_blob(h, "known", &kept, sizeof kept);
     nvs_commit(h);
     nvs_close(h);
+}
+
+static known *find(const ble_addr_t *who) {
+    for (known *k = kept.all; k < kept.all + KNOWN; k++)
+        if (k->who.type != 255 && !ble_addr_cmp(&k->who, who)) return k;
+    return NULL;
+}
+
+// A new device takes a free place, or one of a device that was never registered.
+static bool take(const ble_addr_t *who) {
+    known *k = find(who);
+    for (known *f = kept.all; !k && f < kept.all + KNOWN; f++)
+        if (f->who.type == 255) k = f;
+    for (known *f = kept.all; !k && f < kept.all + KNOWN; f++)
+        if (!devices_know((uint8_t *)&f->who)) ble_store_util_delete_peer(&f->who), k = f;
+    if (!k) return false;
+    *k = (known){*who, kept.next};
+    kept.wanted = k - kept.all;
+    kept.next = kept.next == 255 ? 1 : kept.next + 1;
+    pairing_until = 0;
+    save();
+    return true;
 }
 
 // Every how many 1.25 ms the two talk. Often, because Wi-Fi spoils some of it, and Android takes a finger that it has not
@@ -134,7 +174,7 @@ static int event(struct ble_gap_event *e, void *arg) {
             break;
         }
         ESP_LOGI(TAG, "somebody is here");
-        if (pairing()) show();
+        show(); // until it has shown who it is
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
         show();
@@ -155,32 +195,32 @@ static int event(struct ble_gap_event *e, void *arg) {
             ESP_LOGW(TAG, "no encryption: %d", e->enc_change.status);
             break;
         }
-        if (ble_addr_cmp(&d.peer_id_addr, &owner)) {
-            bool known = devices_know((uint8_t *)&d.peer_id_addr), new = !known || (pairing() && !ble_addr_cmp(&d.peer_id_addr, &afresh));
-            if (known && !new) { // it comes back by itself, but another one is wanted now
+        const known *k = find(&d.peer_id_addr);
+        uint8_t new[6], its[6];
+        address_of(kept.next, new);
+        if (k) address_of(k->tag, its);
+        if (pairing() && !memcmp(d.our_ota_addr.val, new, 6)) {
+            if (!take(&d.peer_id_addr)) {
+                ESP_LOGW(TAG, "no place for another device");
                 ble_gap_terminate(e->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                 break;
             }
-            if (!pairing()) {
-                ESP_LOGW(TAG, "a stranger wanted to pair");
-                ble_store_util_delete_peer(&d.peer_id_addr);
-                ble_gap_terminate(e->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-                break;
-            }
-            remember(&d.peer_id_addr);
-            pairing_until = 0;
-            afresh.type = 255;
             devices_session_over();
             ESP_LOGI(TAG, "paired");
+        } else if (pairing() || !k || k != &kept.all[kept.wanted] || memcmp(d.our_ota_addr.val, its, 6)) {
+            ESP_LOGW(TAG, "not the device that is wanted");
+            if (!k) ble_store_util_delete_peer(&d.peer_id_addr);
+            ble_gap_terminate(e->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            break;
         }
         int before = atomic_exchange(&phone, e->enc_change.conn_handle);
         if (before >= 0 && before != phone) ble_gap_terminate(before, BLE_ERR_REM_USER_CONN_TERM);
+        show(); // no more
         pace(6);
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: // it has forgotten us, or somebody uses its address
         if (!pairing()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
         if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) {
-            afresh = d.peer_id_addr;
             ble_store_util_delete_peer(&d.peer_id_addr);
         }
         return BLE_GAP_REPEAT_PAIRING_RETRY;
@@ -191,10 +231,7 @@ static int event(struct ble_gap_event *e, void *arg) {
     return 0;
 }
 
-static void synced(void) {
-    ble_hs_id_set_rnd(address);
-    show();
-}
+static void synced(void) { show(); }
 
 static void host(void *arg) {
     nimble_port_run();
@@ -279,42 +316,65 @@ bool touch_device(uint8_t a[7]) {
     return true;
 }
 
+// The end of Miracast starts the board again; that must not end the pairing.
+#define PAIR_AFTER 0x70616972
+static RTC_NOINIT_ATTR uint32_t pair_after;
+
+// Touches must never go to one device while the picture is of another.
 static void leave(void) {
+    air_end();
+    sink_end();
     if (phone >= 0) ble_gap_terminate(phone, BLE_ERR_REM_USER_CONN_TERM);
 }
 
-void touch_expect(const uint8_t a[7]) {
-    remember((const ble_addr_t *)a);
+bool touch_expect(const uint8_t a[7]) {
+    known *k = find((const ble_addr_t *)a);
+    if (!k) return false;
+    pairing_until = 0;
+    kept.wanted = k - kept.all;
+    save();
     leave();
+    show();
+    return true;
 }
 
 void touch_forget(const uint8_t a[7]) {
     ble_addr_t gone;
     memcpy(&gone, a, 7);
-    if (!ble_addr_cmp(&gone, &owner)) {
-        remember(&(ble_addr_t){.type = 255});
-        leave();
+    known *k = find(&gone);
+    if (k) {
+        k->who.type = 255;
+        save();
+        if (k == &kept.all[kept.wanted]) leave();
+        show();
     }
     ble_store_util_delete_peer(&gone);
 }
 
 void touch_pair(void) {
     pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
+    pair_after = sink_busy() ? PAIR_AFTER : 0;
+    leave();
     show();
-    ESP_LOGI(TAG, "a phone may pair now");
+    ESP_LOGI(TAG, "a new device may pair now");
 }
 
 void touch_start(void) {
     devices_start();
     one = xSemaphoreCreateMutex();
+    showing = xSemaphoreCreateMutex();
+    for (int i = 0; i < KNOWN; i++) kept.all[i].who.type = 255;
+    kept.next = 1;
     nvs_handle_t h;
-    size_t n = sizeof owner;
-    owner.type = 255;
     if (nvs_open("board", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_blob(h, "owner", &owner, &n);
+        size_t n = sizeof kept, m = sizeof kept.all[0].who;
+        if (nvs_get_blob(h, "known", &kept, &n) != ESP_OK) nvs_get_blob(h, "owner", &kept.all[0].who, &m); // from before there were several
         nvs_close(h);
     }
-    if (owner.type == 255) pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
+    bool none = true;
+    for (int i = 0; i < KNOWN; i++) none &= kept.all[i].who.type == 255;
+    if (none || (esp_reset_reason() == ESP_RST_SW && pair_after == PAIR_AFTER)) pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
+    pair_after = 0;
     // Not the address of the normal firmware, which the user's devices know.
     esp_read_mac(address, ESP_MAC_BT);
     address[0] ^= 0x5a;

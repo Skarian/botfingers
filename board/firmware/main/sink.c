@@ -136,6 +136,7 @@ void sink_listen(void) {
 }
 
 bool sink_busy(void) { return running; }
+void sink_end(void) { leaving = running; } // the board starts again after that
 
 void sink_start(uint32_t ip) {
     phone = ip;

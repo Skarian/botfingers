@@ -25,10 +25,12 @@ void p2p_listen(bool on); // for other phones: not during a video, which needs t
 void sink_start(uint32_t ip);
 void sink_listen(void); // also without a phone
 bool sink_busy(void);
+void sink_end(void);
 
 // AirPlay, over the home Wi-Fi.
 void air_start(void);
 bool air_busy(void);
+void air_end(void);
 void air_catch_up(void);
 
 // The picture.
@@ -43,10 +45,10 @@ void screen_send(void);      // as a JPEG to the serial port
 
 // The Bluetooth touch screen and keyboard.
 void touch_start(void);
-void touch_pair(void);                 // for 3 minutes another phone may pair
+void touch_pair(void);                 // for 3 minutes a new device may pair; the one that is here leaves, and its picture
 const char *touch_do(const char *line); // such as "tap 100 200", see board/hands; what went wrong, or NULL.
 bool touch_device(uint8_t address[7]);  // the one that is here; false: none
-void touch_expect(const uint8_t address[7]); // this one from now on, no other. It and the next write to the flash
+bool touch_expect(const uint8_t address[7]); // this one from now on, no other; false: it never paired. It and the next write to the flash
 void touch_forget(const uint8_t address[7]);
 
 // The devices that the agent has registered (devices.c). What went wrong, or NULL.

@@ -165,8 +165,8 @@ static const char *use(const char *name) {
     device *d = with_name(name);
     if (!d) return "no device has this name";
     if (d != here()) {
+        if (!touch_expect(d->address)) return "it is not paired with this board any more: pair it again";
         session = UNSET;
-        touch_expect(d->address);
     }
     return NULL;
 }

@@ -30,13 +30,14 @@ static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, 
 static int talk = -1, video = -1, clock_socket;
 static uint32_t sender;
 static uint16_t clock_port;
-static volatile bool showing;
+static volatile bool showing, enough;
 static int64_t ahead;          // the sender's clock before ours, in us
 static bool knows_clock;
 static _Atomic int64_t taken;  // when the sender took the last picture that is here, by our clock
 static int64_t slowest;        // from there to here, since the last report
 
 bool air_busy(void) { return showing; }
+void air_end(void) { enough = true; }
 
 // The answers about the clock count from 1900, the pictures' times do not.
 static int64_t in_us(uint64_t t) { return (t >> 32) % 2208988800u * 1000000LL + ((t & UINT32_MAX) * 1000000 >> 32); }
@@ -228,6 +229,10 @@ static void work(void *arg) {
         if (clock_port && now - asked > CLOCK_US) {
             asked = now;
             ask_time(ask);
+        }
+        if (enough) {
+            enough = false;
+            end("another device is wanted");
         }
         waits += full;
         if (video >= 0 && (full || FD_ISSET(video, &ready))) {
