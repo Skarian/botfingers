@@ -135,6 +135,8 @@ void sink_listen(void) {
     started = true;
 }
 
+bool sink_busy(void) { return running; }
+
 void sink_start(uint32_t ip) {
     phone = ip;
     sink_listen();

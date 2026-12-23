@@ -20,7 +20,7 @@ static const char *TAG = "screen";
 #define JPEG (512 * 1024)
 
 typedef struct { uint32_t at, len; bool key; int64_t came; } unit_t;
-static uint8_t *ring;
+static uint8_t *ring, *pictures[2];
 static uint32_t head;               // where the picture being received goes
 static atomic_uint used_from, keys; // the oldest data still needed; key frames waiting
 static QueueHandle_t waiting;
@@ -39,7 +39,7 @@ uint8_t *video_room(size_t *len) {
         from = used_from;
         empty = empty && from == head;
     }
-    *len = empty || from <= head || from - head > LARGEST ? LARGEST : 0;
+    *len = uxQueueSpacesAvailable(waiting) && (empty || from <= head || from - head > LARGEST) ? LARGEST : 0;
     return ring + head;
 }
 
@@ -118,6 +118,14 @@ static void decode(void *arg) {
     }
 }
 
+void screen_clear(void) {
+    while (came != done) vTaskDelay(1);
+    xSemaphoreTake(picture, portMAX_DELAY);
+    dec_new(pictures[0], pictures[1], PICTURE);
+    broken = false;
+    xSemaphoreGive(picture);
+}
+
 bool screen_size(size_t *width, size_t *height) {
     xSemaphoreTake(picture, portMAX_DELAY);
     bool ok = dec_size(width, height);
@@ -162,9 +170,9 @@ void screen_send(void) {
 
 void screen_start(void) {
     ring = heap_caps_aligned_alloc(64, RING, MALLOC_CAP_SPIRAM);
-    uint8_t *a = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM), *b = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM);
-    configASSERT(ring && a && b);
-    dec_new(a, b, PICTURE);
+    for (int i = 0; i < 2; i++) pictures[i] = heap_caps_aligned_calloc(64, 1, PICTURE, MALLOC_CAP_SPIRAM);
+    configASSERT(ring && pictures[0] && pictures[1]);
+    dec_new(pictures[0], pictures[1], PICTURE);
     waiting = xQueueCreate(128, sizeof(unit_t));
     picture = xSemaphoreCreateMutex();
     configASSERT(xTaskCreatePinnedToCore(decode, "decode", 5120, NULL, 5, NULL, 1) == pdPASS);

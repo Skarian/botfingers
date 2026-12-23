@@ -33,9 +33,14 @@ static void again(void) {
 static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
         ip_event_ap_staipassigned_t *e = data;
+        if (air_busy()) {
+            ESP_LOGW(TAG, "a phone wants to connect, but another device is here");
+            esp_wifi_deauth_sta(0);
+            return;
+        }
         ESP_LOGI(TAG, "STEP 5: the phone has address " IPSTR, IP2STR(&e->ip));
         joined = true;
-        p2p_joined();
+        p2p_listen(false);
         sink_start(e->ip.addr);
         return;
     }
@@ -112,7 +117,10 @@ void app_main(void) {
     // As other Wi-Fi Direct groups are: no protected management frames, 20 MHz.
     ESP_ERROR_CHECK(esp_wifi_disable_pmf_config(WIFI_IF_AP));
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20));
-    if (online) home_serve();
+    if (online) {
+        home_serve();
+        air_start();
+    }
 
     esp_wps_config_t wps = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
     strcpy(wps.factory_info.manufacturer, "botfingers");

@@ -247,4 +247,4 @@ void p2p_start(const uint8_t mac[6], void (*pressed)(void)) {
 
 void p2p_paired(void) { active = false; }
 
-void p2p_joined(void) { esp_wifi_set_promiscuous(false); }
+void p2p_listen(bool on) { esp_wifi_set_promiscuous(on); }

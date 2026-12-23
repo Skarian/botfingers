@@ -22,41 +22,40 @@ struct Block {
 const fn block(any: usize, at: usize, size: usize, grow: u32) -> Block {
     Block { any: 85 + any, there: 105 + at, last: 166 + at, size: 227 + size, grow }
 }
-const LARGE_DC: Block = block(0, 0, 0, 4);
-const LARGE_REST: Block = block(4, 15, 10, 4);
-const FOUR: Block = block(8, 29, 20, 4);
-const COLOUR_DC: Block = block(12, 44, 30, 3);
-const COLOUR_REST: Block = block(16, 47, 39, 4);
-const EIGHT: Block = Block { any: 0, there: 402, last: 417, size: 426, grow: 4 };
+static LARGE_DC: Block = block(0, 0, 0, 4);
+static LARGE_REST: Block = block(4, 15, 10, 4);
+static FOUR: Block = block(8, 29, 20, 4);
+static COLOUR_DC: Block = block(12, 44, 30, 3);
+static COLOUR_REST: Block = block(16, 47, 39, 4);
+static EIGHT: Block = Block { any: 0, there: 402, last: 417, size: 426, grow: 4 };
 
-/// Reads the coefficients of a block that has some and calls `put(position, level)` for each. How many there are.
-#[inline(always)]
-fn read(c: &mut Dense, kind: Block, max: usize, mut put: impl FnMut(usize, i32)) -> Option<usize> {
-    let mut found = [0u8; 64];
+/// Reads the coefficients of a block that has some into `c.found`. How many there are.
+#[inline(never)]
+fn read(c: &mut Dense, kind: &Block, max: usize) -> Option<usize> {
     let (mut n, mut i) = (0, 0);
     loop {
         if i == max - 1 {
-            found[n & 63] = i as u8;
+            c.found[n & 63].0 = i as u8;
             n += 1;
             break;
         }
         let (there, last) = if max == 64 { (THERE8[i] as usize, LAST8[i] as usize) } else { (i, i) };
-        if c.ask(kind.there + there) {
-            found[n & 63] = i as u8;
+        if c.ask_here(kind.there + there) {
+            c.found[n & 63].0 = i as u8;
             n += 1;
-            if c.ask(kind.last + last) {
+            if c.ask_here(kind.last + last) {
                 break;
             }
         }
         i += 1;
     }
     let (mut ones, mut more) = (1, 0);
-    for &at in found[..n.min(64)].iter().rev() {
+    for i in (0..n.min(64)).rev() {
         let mut size = 1;
-        if c.ask(kind.size + if more > 0 { 0 } else { ones }) {
+        if c.ask_here(kind.size + if more > 0 { 0 } else { ones }) {
             size = 2;
             let context = kind.size + 5 + more.min(kind.grow) as usize;
-            while size < 15 && c.ask(context) {
+            while size < 15 && c.ask_here(context) {
                 size += 1;
             }
             if size == 15 {
@@ -66,7 +65,7 @@ fn read(c: &mut Dense, kind: Block, max: usize, mut put: impl FnMut(usize, i32))
         } else if ones < 4 {
             ones += 1;
         }
-        put(at as usize, if c.bit() { -(size as i32) } else { size as i32 });
+        c.found[i].1 = if c.bit() { -(size as i32) } else { size as i32 };
     }
     Some(n)
 }
@@ -242,13 +241,13 @@ impl Reader<'_> {
             let (x, y) = (BLOCK_X[i], BLOCK_Y[i]);
             let bit = y * 4 + x;
             let (n, mask) = if eights {
-                let n = self.dense_block(c, EIGHT, 64, |k, v| {
+                let n = self.dense_block(c, &EIGHT, 64, |k, v| {
                     let at = ZIGZAG8[k & 63] as usize;
                     (at, scaled(v.wrapping_mul(scale8[at] as i32), qp))
                 })?;
                 (n, 0x33 << bit)
             } else if c.ask(FOUR.any + self.filled(x, y)) {
-                let n = self.dense_block(c, FOUR, 16, |k, v| {
+                let n = self.dense_block(c, &FOUR, 16, |k, v| {
                     let at = ZIGZAG4[k & 15] as usize;
                     (at, v.wrapping_mul(scale4[at] as i32) << (qp / 6))
                 })?;
@@ -272,16 +271,17 @@ impl Reader<'_> {
         let h = &mut self.job().h;
         h.mode = mode;
         h.count.0 = [0; 16];
-        if self.first(c, LARGE_DC, DC) {
+        if self.first(c, &LARGE_DC, DC) {
             let mut dc = [0; 16];
-            read(c, LARGE_DC, 16, |i, v| dc[ZIGZAG4[i & 15] as usize] = v)?;
+            let n = read(c, &LARGE_DC, 16)?;
+            c.found[..n].iter().for_each(|&(i, v)| dc[ZIGZAG4[i as usize & 15] as usize] = v);
             self.large_dc(dc);
         }
         if rest {
             for i in 0..16 {
                 let (x, y) = (BLOCK_X[i], BLOCK_Y[i]);
                 if c.ask(LARGE_REST.any + self.filled(x, y)) {
-                    self.job().h.count.0[y * 4 + x] = self.dense_after_dc(c, LARGE_REST, self.s.qp)?;
+                    self.job().h.count.0[y * 4 + x] = self.dense_after_dc(c, &LARGE_REST, self.s.qp)?;
                 }
             }
         }
@@ -291,7 +291,7 @@ impl Reader<'_> {
     }
 
     /// Whether this macroblock has first coefficients of its own; `mark` says for which colour.
-    fn first(&mut self, c: &mut Dense, kind: Block, mark: u8) -> bool {
+    fn first(&mut self, c: &mut Dense, kind: &Block, mark: u8) -> bool {
         // Where there is no neighbour, one is assumed that is like this macroblock.
         let look = |which| self.beside(which).map_or(self.intra, |s| s.info.marks & mark != 0) as usize;
         let yes = c.ask(kind.any + look(LEFT) + 2 * look(ABOVE));
@@ -309,20 +309,17 @@ impl Reader<'_> {
 
     /// Reads a block's coefficients into the job; `place` gives the place and the scaled value of each.
     #[inline(always)]
-    fn dense_block(&mut self, c: &mut Dense, kind: Block, max: usize, place: impl Fn(usize, i32) -> (usize, i32)) -> Option<u8> {
-        let mut len = self.len;
-        let d = &mut self.job().d;
-        let n = read(c, kind, max, |k, v| {
-            let (at, v) = place(k, v);
-            if let Some(d) = d.get_mut(len) {
-                *d = (v << 8) as u32 | at as u32;
-            }
-            len += 1;
-        })?;
-        self.len = len;
+    fn dense_block(&mut self, c: &mut Dense, kind: &Block, max: usize, place: impl Fn(usize, i32) -> (usize, i32)) -> Option<u8> {
+        let n = read(c, kind, max)?;
+        let len = self.len;
+        for (d, &(k, v)) in self.job().d.get_mut(len..)?.iter_mut().zip(&c.found[..n]) {
+            let (at, v) = place(k as usize, v);
+            *d = (v << 8) as u32 | at as u32;
+        }
+        self.len = len + n;
         Some(n as u8)
     }
-    fn dense_after_dc(&mut self, c: &mut Dense, kind: Block, qp: i32) -> Option<u8> {
+    fn dense_after_dc(&mut self, c: &mut Dense, kind: &Block, qp: i32) -> Option<u8> {
         let scale = &SCALE4[qp as usize % 6];
         self.dense_block(c, kind, 15, |k, v| {
             let at = ZIGZAG4[(k + 1) & 15] as usize;
@@ -341,8 +338,9 @@ impl Reader<'_> {
         let qp: [i32; 2] = core::array::from_fn(|i| chroma_qp(self.s.qp, self.s.chroma_qp[i]));
         for (i, qp) in qp.into_iter().enumerate() {
             let mut v = [0; 4];
-            if self.first(c, COLOUR_DC, DC << (i + 1)) {
-                read(c, COLOUR_DC, 4, |i, l| v[i & 3] = l)?;
+            if self.first(c, &COLOUR_DC, DC << (i + 1)) {
+                let n = read(c, &COLOUR_DC, 4)?;
+                c.found[..n].iter().for_each(|&(i, l)| v[i as usize & 3] = l);
             }
             self.chroma_dc(v, qp);
         }
@@ -356,7 +354,7 @@ impl Reader<'_> {
                 let a = if x > 0 { count[k - 1] } else if self.near(LEFT) { self.n.left.count_c[i][y] } else { none };
                 let b = if y > 0 { count[k - 2] } else if self.near(ABOVE) { self.n.above[self.x].count_c[i][x] } else { none };
                 if c.ask(COLOUR_REST.any + (a != 0) as usize + 2 * (b != 0) as usize) {
-                    self.job().h.count_c.0[i][k] = self.dense_after_dc(c, COLOUR_REST, qp[i])?;
+                    self.job().h.count_c.0[i][k] = self.dense_after_dc(c, &COLOUR_REST, qp[i])?;
                 }
             }
         }

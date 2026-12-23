@@ -46,6 +46,8 @@ pub struct Dense<'a, 'b> {
     range: u32,             // 9 bits
     value: u32,             // below `range`, in the highest 9 bits; then `have` bits that come next
     have: i32,              // at least 1
+    /// The coefficients of a block: places and values.
+    pub found: [(u8, i32); 64],
 }
 
 impl<'a, 'b> Dense<'a, 'b> {
@@ -56,7 +58,7 @@ impl<'a, 'b> Dense<'a, 'b> {
             *s = if v < 64 { (63 - v) * 2 } else { (v - 64) * 2 + 1 } as u8;
         }
         b.to_byte();
-        let mut d = Dense { b, states, range: 0, value: 0, have: 0 };
+        let mut d = Dense { b, states, range: 0, value: 0, have: 0, found: [(0, 0); 64] };
         d.start();
         d
     }
@@ -74,9 +76,13 @@ impl<'a, 'b> Dense<'a, 'b> {
             self.have += 16;
         }
     }
-    /// The answer to a decision with a context.
-    #[inline(always)]
+    /// The answer to a decision with a context. One copy of it serves all but the inner loops: fast memory is scarce.
+    #[inline(never)]
     pub fn ask(&mut self, context: usize) -> bool {
+        self.ask_here(context)
+    }
+    #[inline(always)]
+    pub fn ask_here(&mut self, context: usize) -> bool {
         let state = self.states[context];
         let unlikely = UNLIKELY[state as usize >> 1][self.range as usize >> 6 & 3] as u32;
         let range = self.range - unlikely;
@@ -97,7 +103,6 @@ impl<'a, 'b> Dense<'a, 'b> {
             state & 1 == 0
         }
     }
-    #[inline(always)]
     pub fn count(&mut self, context: usize) -> u32 {
         self.ask(context) as u32
     }

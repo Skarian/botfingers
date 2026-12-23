@@ -19,14 +19,20 @@ extern uint8_t channel; // the one in use
 // Wi-Fi Direct, as a group that is already running: what the phone sees, and the answers it needs before it joins.
 void p2p_start(const uint8_t mac[6], void (*pressed)(void));
 void p2p_paired(void); // the button is no longer pressed
-void p2p_joined(void); // stop listening for other phones: the video needs the radio
+void p2p_listen(bool on); // for other phones: not during a video, which needs the radio
 
 // The receiving end of the video: ip is the phone's.
 void sink_start(uint32_t ip);
 void sink_listen(void); // also without a phone
+bool sink_busy(void);
+
+// AirPlay, over the home Wi-Fi.
+void air_start(void);
+bool air_busy(void);
 
 // The picture.
 void screen_start(void);
+void screen_clear(void); // there is none any more
 bool screen_wants_key(void); // since the last call a picture was lost
 const uint8_t *screen_jpeg(size_t *size); // one caller at a time
 bool screen_size(size_t *width, size_t *height); // false: nothing yet
