@@ -33,6 +33,7 @@ bool air_busy(void);
 // The picture.
 void screen_start(void);
 void screen_clear(void); // there is none any more
+unsigned screen_behind(void); // how many pictures wait for the decoder
 bool screen_wants_key(void); // since the last call a picture was lost
 const uint8_t *screen_jpeg(size_t *size); // one caller at a time
 bool screen_size(size_t *width, size_t *height); // false: nothing yet

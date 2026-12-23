@@ -178,8 +178,9 @@ impl Video {
         self.at = at + d.len() as u64;
         let mut i = 0;
         while i < d.len() {
-            let n = u32::from_be_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]) as usize;
-            d[i..i + 4].copy_from_slice(&CODE);
+            let Some(head) = d.get_mut(i..i + 4) else { return false };
+            let n = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            head.copy_from_slice(&CODE);
             i += 4 + n;
         }
         true

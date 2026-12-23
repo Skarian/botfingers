@@ -43,6 +43,8 @@ uint8_t *video_room(size_t *len) {
     return ring + head;
 }
 
+unsigned screen_behind(void) { return uxQueueMessagesWaiting(waiting); }
+
 static bool is_key(const uint8_t *d, size_t len) {
     for (size_t i = 0; i + 3 < len && i < 64; i++)
         if (!d[i] && !d[i + 1] && d[i + 2] == 1 && ((d[i + 3] & 31) == 5 || (d[i + 3] & 31) == 7)) return true;

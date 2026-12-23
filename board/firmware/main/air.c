@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "hal/aes_hal.h"
 #include "lwip/sockets.h"
 #include "mdns.h"
 #include <errno.h>
@@ -19,6 +20,7 @@ static const char *TAG = "air";
 #define PORT 7000
 #define SILENCE_US 10000000 // the sender says something every 2 s
 #define CLOCK_US 3000000    // how often it must be asked for the time, as UxPlay does
+#define BEHIND 3            // pictures that may wait for the decoder; then the sender has to wait, and leaves some out
 
 static char id[18];
 static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, .timing_port = 7010, .video_port = 7100, .sound_ports = {7011, 7012}, .fps = 30};
@@ -29,23 +31,24 @@ static volatile bool showing;
 
 bool air_busy(void) { return showing; }
 
-static esp_aes_context aes;
-void air_key(const uint8_t key[16]) {
-    esp_aes_init(&aes);
-    esp_aes_setkey(&aes, key, 128);
-}
+static uint8_t aes_key[16];
+void air_key(const uint8_t key[16]) { memcpy(aes_key, key, 16); }
+// AES in counter mode, block by block. The library's own uses DMA: that allocates memory for every call, and is
+// not to be trusted with the external memory.
 void air_cipher(const uint8_t counter[16], uint8_t *d, size_t n) {
-    // The hardware is not to be trusted with the external memory.
-    static uint8_t near[512] __attribute__((aligned(16)));
-    uint8_t next[16], stream[16];
-    size_t off = 0;
+    uint32_t next[4], stream[4], data[4];
     memcpy(next, counter, 16);
+    esp_aes_acquire_hardware();
+    aes_hal_setkey(aes_key, sizeof aes_key, ESP_AES_ENCRYPT);
     for (size_t k; n; d += k, n -= k) {
-        k = n < sizeof near ? n : sizeof near;
-        memcpy(near, d, k);
-        esp_aes_crypt_ctr(&aes, k, &off, next, stream, near, near);
-        memcpy(d, near, k);
+        k = n < 16 ? n : 16;
+        aes_hal_transform_block(next, stream);
+        for (uint8_t *c = (uint8_t *)next + 15; !++*c && c > (uint8_t *)next; c--) {}
+        memcpy(data, d, k);
+        for (int i = 0; i < 4; i++) data[i] ^= stream[i];
+        memcpy(d, data, k);
     }
+    esp_aes_release_hardware();
 }
 
 static int door(int port) {
@@ -115,7 +118,7 @@ static bool converse(void) {
 static bool watch(bool *full, int *bytes) {
     for (int i = 0; i < 32; i++) {
         size_t want;
-        uint8_t *p = air_want(&want);
+        uint8_t *p = screen_behind() < BEHIND ? air_want(&want) : NULL;
         if ((*full = !p)) return true;
         if (!want) return false;
         int n = recv(video, p, want, MSG_DONTWAIT);
