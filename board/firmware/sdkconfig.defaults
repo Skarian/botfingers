@@ -31,15 +31,16 @@ CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_RX_BA_WIN=8
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
-# Bluetooth: one phone. Its buffers are in the external memory. (The controller's code cannot run from flash: it crashed.)
+# Bluetooth: one phone, and another while it pairs. Its buffers are in the external memory. (The controller's code cannot run from flash: it crashed.)
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_CTRL_BLE_MAX_ACT=3
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
-CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2
 CONFIG_BT_NIMBLE_MAX_BONDS=8
+CONFIG_BT_NIMBLE_MAX_CCCDS=40
 CONFIG_BT_NIMBLE_NVS_PERSIST=y
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 # Internal memory only for what asks for it.

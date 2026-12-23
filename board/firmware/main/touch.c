@@ -99,7 +99,11 @@ static void show(void) {
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN};
     ble_gap_adv_set_fields(&f);
     ble_gap_adv_rsp_set_fields(&named);
-    int e = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, BLE_HS_FOREVER, &p, event, NULL);
+    // Beside a device that is here, only while another may pair.
+    int32_t ms = phone < 0 ? BLE_HS_FOREVER : (pairing_until - esp_timer_get_time()) / 1000;
+    if (ms <= 0) return;
+    ble_gap_adv_stop();
+    int e = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, NULL, ms, &p, event, NULL);
     if (e && e != BLE_HS_EALREADY) ESP_LOGE(TAG, "not on the air: %d", e);
 }
 
@@ -128,10 +132,14 @@ static int event(struct ble_gap_event *e, void *arg) {
             break;
         }
         ESP_LOGI(TAG, "somebody is here");
+        if (pairing()) show();
+        break;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        show();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "the phone left, reason 0x%x", e->disconnect.reason);
-        phone = -1;
+        if (phone == e->disconnect.conn.conn_handle) phone = -1;
         show();
         break;
     case BLE_GAP_EVENT_CONN_UPDATE:
@@ -155,7 +163,8 @@ static int event(struct ble_gap_event *e, void *arg) {
             pairing_until = 0;
             ESP_LOGI(TAG, "paired");
         }
-        phone = e->enc_change.conn_handle;
+        int before = atomic_exchange(&phone, e->enc_change.conn_handle);
+        if (before >= 0 && before != phone) ble_gap_terminate(before, BLE_ERR_REM_USER_CONN_TERM);
         pace(6);
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: // it has forgotten us, or somebody uses its address
@@ -236,6 +245,7 @@ const char *touch_do(const char *line) {
 
 void touch_pair(void) {
     pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
+    show();
     ESP_LOGI(TAG, "a phone may pair now");
 }
 
@@ -248,7 +258,7 @@ void touch_start(void) {
         nvs_get_blob(h, "owner", &owner, &n);
         nvs_close(h);
     }
-    if (owner.type == 255) touch_pair();
+    if (owner.type == 255) pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
     // Not the address of the normal firmware, which the user's devices know.
     esp_read_mac(address, ESP_MAC_BT);
     address[0] ^= 0x5a;
