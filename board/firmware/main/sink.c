@@ -33,9 +33,11 @@ static int note_time(const uint8_t *p) { // how late it is, in ms
     its += begun ? (int32_t)(t - before) : 0;
     before = t;
     int64_t d = now - its * 100 / 9;
-    apart = begun ? apart + (now - at) / CREEP : d;
+    if (!begun) apart = d, at = now;
+    int64_t crept = (now - at) / CREEP;
+    apart += crept;
+    at += crept * CREEP;
     if (d < apart) apart = d;
-    at = now;
     begun = true;
     taskENTER_CRITICAL(&lock);
     sent = its * 100 / 9 + apart;
