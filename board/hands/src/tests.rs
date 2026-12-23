@@ -1,6 +1,6 @@
 use super::*;
 
-const SCREEN: Screen = Screen { width: 1280., height: 720., turned: Turned::Never };
+const SCREEN: Screen = Screen { width: 1280., height: 720., turn: 0 };
 
 fn play(line: &str) -> Vec<Report> {
     let mut points = Default::default();
@@ -27,22 +27,20 @@ fn near(a: (f32, f32), b: (f32, f32), by: f32) -> bool {
 
 #[test]
 fn an_ipad_that_lies() {
-    let tap = |width, height, turned| {
+    let tap = |width, height, turn| {
         let mut points = Default::default();
-        Play::new(parse("tap 100 200", &mut points).unwrap(), Screen { width, height, turned }).map(|mut p| {
+        Play::new(parse("tap 100 200", &mut points).unwrap(), Screen { width, height, turn }).map(|mut p| {
             let d = p.next().unwrap().data;
             let v = |k: usize| u16::from_le_bytes([d[k], d[k + 1]]) as f32 / 32767.;
             (v(2), v(4))
         })
     };
     let is = |a: Result<_, _>, b| near(a.unwrap(), b, 0.001);
-    assert!(is(tap(400., 1000., Turned::By(0)), (0.25, 0.2)));
-    assert!(is(tap(1000., 400., Turned::By(1)), (0.5, 0.1)));
-    assert!(is(tap(400., 1000., Turned::By(2)), (0.75, 0.8)));
-    assert!(is(tap(1000., 250., Turned::By(1)), (0.2, 0.1)));
-    assert!(is(tap(1000., 250., Turned::By(3)), (0.8, 0.9)));
-    assert!(tap(1000., 400., Turned::Unknown).is_err());
-    assert!(tap(1000., 400., Turned::By(0)).is_err());
+    assert!(is(tap(400., 1000., 0), (0.25, 0.2)));
+    assert!(is(tap(1000., 400., 1), (0.5, 0.1)));
+    assert!(is(tap(400., 1000., 2), (0.75, 0.8)));
+    assert!(is(tap(1000., 250., 1), (0.2, 0.1)));
+    assert!(is(tap(1000., 250., 3), (0.8, 0.9)));
 }
 
 #[test]

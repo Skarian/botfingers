@@ -1,7 +1,7 @@
 //! include/hands.h
 use core::ffi::{c_char, CStr};
 use core::ptr::addr_of_mut;
-use hands::{Play, Point, Screen, Turned, POINTS, REPORT_MAP};
+use hands::{Play, Point, Screen, POINTS, REPORT_MAP};
 
 #[repr(C)]
 pub struct Report {
@@ -25,18 +25,13 @@ static mut PLAY: Option<Play<'static>> = None;
 
 #[no_mangle]
 #[link_section = ".cold"]
-pub unsafe extern "C" fn hands_start(line: *const c_char, width: usize, height: usize, turned: i32) -> *const c_char {
+pub unsafe extern "C" fn hands_start(line: *const c_char, width: usize, height: usize, turn: i32) -> *const c_char {
     let line = CStr::from_ptr(line).to_bytes();
     PLAY = None;
     let kept = &mut *addr_of_mut!(LINE);
     let Some(kept) = kept.get_mut(..line.len()) else { return c"too long".as_ptr() };
     kept.copy_from_slice(line);
-    let turned = match turned {
-        0..=3 => Turned::By(turned as u8),
-        -1 => Turned::Never,
-        _ => Turned::Unknown,
-    };
-    let screen = Screen { width: width as f32, height: height as f32, turned };
+    let screen = Screen { width: width as f32, height: height as f32, turn: turn as u8 };
     let play = core::str::from_utf8(kept).map_err(|_| c"not UTF-8").and_then(|l| {
         hands::parse(l, &mut *addr_of_mut!(PLACES)).and_then(|a| Play::new(a, screen))
     });

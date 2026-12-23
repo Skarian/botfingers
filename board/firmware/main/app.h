@@ -44,5 +44,17 @@ void screen_send(void);      // as a JPEG to the serial port
 void touch_start(void);
 void touch_pair(void);                 // for 3 minutes another phone may pair
 const char *touch_do(const char *line); // such as "tap 100 200", see board/hands; what went wrong, or NULL.
-// "orientation landscape" and so on: the agent says it at the start of every session with an iPad, and when it turned.
-void touch_forget_orientation(void);   // the session is over
+bool touch_device(uint8_t address[7]);  // the one that is here; false: none
+void touch_expect(const uint8_t address[7]); // this one from now on, no other. It and the next write to the flash
+void touch_forget(const uint8_t address[7]);
+
+// The devices that the agent has registered (devices.c). What went wrong, or NULL.
+void devices_start(void);
+const char *devices_register(const char *json); // the one that is here: {"name", "info", "defaultOrientation"}
+const char *devices_connect(const char *name);
+const char *devices_remove(const char *name);
+char *devices_list(void); // JSON, to be freed
+const char *devices_orientation(const char *name); // until the mirroring ends, instead of the default
+void devices_session_over(void);
+bool devices_know(const uint8_t address[7]);
+const char *devices_turn(int *turn); // of the one that is here: how many quarter turns the picture is from its touch screen

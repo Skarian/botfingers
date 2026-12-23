@@ -29,6 +29,7 @@ void ble_store_config_init(void); // has no header
 static uint8_t address[6];
 static atomic_int phone = -1; // the connection that takes the reports
 static ble_addr_t owner;      // who may; its type is 255 while there is none
+static ble_addr_t afresh;     // the last one that paired again
 static int64_t pairing_until;
 static uint16_t inputs[4]; // by report id
 static SemaphoreHandle_t one; // action at a time
@@ -153,6 +154,11 @@ static int event(struct ble_gap_event *e, void *arg) {
             break;
         }
         if (ble_addr_cmp(&d.peer_id_addr, &owner)) {
+            bool known = devices_know((uint8_t *)&d.peer_id_addr), new = !known || (pairing() && !ble_addr_cmp(&d.peer_id_addr, &afresh));
+            if (known && !new) { // it comes back by itself, but another one is wanted now
+                ble_gap_terminate(e->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                break;
+            }
             if (!pairing()) {
                 ESP_LOGW(TAG, "a stranger wanted to pair");
                 ble_store_util_delete_peer(&d.peer_id_addr);
@@ -161,6 +167,8 @@ static int event(struct ble_gap_event *e, void *arg) {
             }
             remember(&d.peer_id_addr);
             pairing_until = 0;
+            afresh.type = 255;
+            devices_session_over();
             ESP_LOGI(TAG, "paired");
         }
         int before = atomic_exchange(&phone, e->enc_change.conn_handle);
@@ -169,7 +177,10 @@ static int event(struct ble_gap_event *e, void *arg) {
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: // it has forgotten us, or somebody uses its address
         if (!pairing()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
-        if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) ble_store_util_delete_peer(&d.peer_id_addr);
+        if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) {
+            afresh = d.peer_id_addr;
+            ble_store_util_delete_peer(&d.peer_id_addr);
+        }
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     case BLE_GAP_EVENT_SUBSCRIBE:
         ESP_LOGI(TAG, "takes reports of %d: %d", e->subscribe.attr_handle, e->subscribe.cur_notify);
@@ -215,28 +226,16 @@ static bool send(const hands_report *r) {
     return false;
 }
 
-static atomic_int turned = HANDS_UNKNOWN; // of the iPad that mirrors now; never kept
-
-void touch_forget_orientation(void) { turned = HANDS_UNKNOWN; }
-
-static const char *orientation(const char *name) {
-    static const char *const names[] = {"portrait", "landscape", "portrait_reversed", "landscape_reversed"};
-    if (!air_busy()) return "not needed: only an iPad or iPhone that mirrors has to be told";
-    for (int i = 0; i < 4; i++)
-        if (!strcmp(name, names[i])) {
-            turned = i;
-            return NULL;
-        }
-    return "orientation is portrait, landscape, portrait_reversed or landscape_reversed";
-}
-
 const char *touch_do(const char *line) {
-    if (!strncmp(line, "orientation ", 12)) return orientation(line + 12);
+    if (!strncmp(line, "orientation ", 12)) return devices_orientation(line + 12);
     if (phone < 0) return "no device is connected over Bluetooth";
+    int turn;
+    const char *stranger = devices_turn(&turn);
+    if (stranger) return stranger;
     size_t width, height;
     if (!screen_size(&width, &height)) return "no picture yet";
     xSemaphoreTake(one, portMAX_DELAY);
-    const char *wrong = hands_start(line, width, height, air_busy() ? turned : HANDS_NEVER_TURNED);
+    const char *wrong = hands_start(line, width, height, turn);
     // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
     UBaseType_t usual = uxTaskPriorityGet(NULL);
     vTaskPrioritySet(NULL, PRIORITY);
@@ -259,6 +258,34 @@ const char *touch_do(const char *line) {
     return wrong;
 }
 
+_Static_assert(sizeof(ble_addr_t) == 7, "devices.c takes it as 7 bytes");
+
+bool touch_device(uint8_t a[7]) {
+    struct ble_gap_conn_desc d;
+    if (phone < 0 || ble_gap_conn_find(phone, &d)) return false;
+    memcpy(a, &d.peer_id_addr, 7);
+    return true;
+}
+
+static void leave(void) {
+    if (phone >= 0) ble_gap_terminate(phone, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+void touch_expect(const uint8_t a[7]) {
+    remember((const ble_addr_t *)a);
+    leave();
+}
+
+void touch_forget(const uint8_t a[7]) {
+    ble_addr_t gone;
+    memcpy(&gone, a, 7);
+    if (!ble_addr_cmp(&gone, &owner)) {
+        remember(&(ble_addr_t){.type = 255});
+        leave();
+    }
+    ble_store_util_delete_peer(&gone);
+}
+
 void touch_pair(void) {
     pairing_until = esp_timer_get_time() + PAIRING_MS * 1000LL;
     show();
@@ -266,6 +293,7 @@ void touch_pair(void) {
 }
 
 void touch_start(void) {
+    devices_start();
     one = xSemaphoreCreateMutex();
     nvs_handle_t h;
     size_t n = sizeof owner;

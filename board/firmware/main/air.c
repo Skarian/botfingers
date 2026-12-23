@@ -79,7 +79,7 @@ static void end(const char *why) {
     if (!showing) return;
     showing = false;
     screen_clear();
-    touch_forget_orientation();
+    devices_session_over();
     p2p_listen(true);
 }
 

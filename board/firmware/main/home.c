@@ -158,6 +158,32 @@ static esp_err_t act(httpd_req_t *r) {
     return send_picture(r);
 }
 
+// The devices, see devices.c: each request's name is what the agent wants done.
+static esp_err_t devices(httpd_req_t *r) {
+    if (!allowed(r)) return ESP_OK;
+    if (!strncmp(r->uri, "/pair", 5)) {
+        touch_pair();
+        return httpd_resp_sendstr(r, "For 3 minutes a new device may pair: in its Bluetooth settings the user taps \"" NAME "\". Then register it.");
+    }
+    if (r->method == HTTP_POST) {
+        char body[900];
+        int n = 0;
+        for (int k; r->content_len < sizeof body && n < r->content_len; n += k)
+            if ((k = httpd_req_recv(r, body + n, r->content_len - n)) <= 0) return ESP_FAIL;
+        body[n] = 0;
+        const char *wrong = !n ? "nothing was sent, or too much"
+                            : !strncmp(r->uri, "/register", 9) ? devices_register(body)
+                            : !strncmp(r->uri, "/connect", 8) ? devices_connect(body) : devices_remove(body);
+        if (wrong) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
+    }
+    char *list = devices_list();
+    if (!list) return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+    httpd_resp_set_type(r, "application/json");
+    esp_err_t e = httpd_resp_sendstr(r, list);
+    free(list);
+    return e;
+}
+
 void home_serve(void) {
     httpd_handle_t s;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
@@ -172,4 +198,7 @@ void home_serve(void) {
     ESP_ERROR_CHECK(httpd_register_uri_handler(s, &u));
     httpd_uri_t d = {.uri = "/do", .method = HTTP_POST, .handler = act};
     ESP_ERROR_CHECK(httpd_register_uri_handler(s, &d));
+    static const char *const posts[] = {"/pair", "/register", "/connect", "/remove"};
+    for (int i = 0; i < 4; i++) ESP_ERROR_CHECK(httpd_register_uri_handler(s, &(httpd_uri_t){.uri = posts[i], .method = HTTP_POST, .handler = devices}));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s, &(httpd_uri_t){.uri = "/devices", .method = HTTP_GET, .handler = devices}));
 }
