@@ -1,7 +1,9 @@
 //! Everything that makes pixels. A macroblock is built in a small buffer with a border: `S` bytes
 //! per row, the picture's neighbouring pixels in the rows above and the columns to the left.
 
+use crate::vector::{self, Limits, Rows};
 use crate::words::{self, get, put};
+use core::mem::MaybeUninit;
 
 pub const S: usize = 32;
 
@@ -103,7 +105,7 @@ fn fill(b: &mut [u8], p: usize, w: usize, h: usize, v: u8) {
 fn down(b: &mut [u8], p: usize, n: usize) {
     inside(b, p, n, n);
     let above: &[u8] = &b[p - S..p - S + n];
-    let mut t = Area([0; S * 21]);
+    let mut t = Rows([0; 16]);
     t.0[..n].copy_from_slice(above);
     for y in 0..n {
         for x in (0..n).step_by(4) {
@@ -362,15 +364,13 @@ pub const BLOCK: usize = 384;
 /// Where Y, U and V begin in a macroblock.
 pub const PLANE: [usize; 3] = [0, 256, 320];
 
-#[repr(align(4))]
-struct Area([u8; S * 21]);
-
 impl Picture<'_> {
-    /// Copies `w` x `h` pixels from (x, y) of a plane with `N` pixels per macroblock to `b` and returns
-    /// where they begin: up to three pixels after `p`, because it copies whole words. Outside the
-    /// picture its edge repeats.
+    /// Copies `w` x `h` pixels, at most 21 each way, from (x, y) of a plane with `N` pixels per macroblock
+    /// to rows `S` apart from `b` on. Returns where they begin: up to three pixels after `b`, because it
+    /// copies whole words. Outside the picture its edge repeats.
+    /// SAFETY: `b` is on a word boundary and has room for `h` rows of w + 3 pixels, in whole words.
     #[inline(always)]
-    fn area<const N: usize>(&self, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) -> usize {
+    unsafe fn area<const N: usize>(&self, plane: usize, x: i32, y: i32, w: usize, h: usize, b: *mut u8) -> *mut u8 {
         let (right, bottom) = ((self.wide * N) as i32, (self.high * N) as i32);
         let place = |x: usize| x / N * BLOCK + x % N;
         let mut rows = [0; 21];
@@ -382,121 +382,64 @@ impl Picture<'_> {
             for i in 0..w {
                 let col = place((x + i as i32).clamp(0, right - 1) as usize);
                 for (j, r) in rows[..h].iter().enumerate() {
-                    b[p + j * S + i] = self.d[r + col];
+                    *b.add(j * S + i) = self.d[r + col];
                 }
             }
-            return p;
+            return b;
         }
         let odd = x as usize & 3;
-        inside(b, p, (odd + w).next_multiple_of(4), h);
-        assert!(self.d.len() == self.wide * self.high * BLOCK);
+        assert!(self.d.len() == self.wide * self.high * BLOCK && self.d.as_ptr() as usize & 3 == 0);
         for i in (0..odd + w).step_by(4) {
             let col = place(x as usize - odd + i);
             for (j, r) in rows[..h].iter().enumerate() {
-                // SAFETY: rows and columns are inside the picture, and so is b, as just checked.
-                unsafe { words::copy::<1>(b, p + j * S + i, self.d, r + col) }
+                // Rows and columns are inside the picture.
+                *(b.add(j * S + i) as *mut u32) = *(self.d.as_ptr().add(r + col) as *const u32);
             }
         }
-        p + odd
+        b.add(odd)
     }
 }
 
+/// Room for `N` bytes of rows. Setting it to zero first would take longer than some of the work in it.
+type Room<const N: usize> = MaybeUninit<Rows<N>>;
+
+/// Where a block of `w` x `h` pixels goes. SAFETY: `from` must have as many, on a word boundary if `w` > 2.
 #[inline(always)]
-fn tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
-    a + f - 5 * (b + e) + 20 * (c + d)
-}
-
-fn average(b: &mut [u8], p: usize, s: &[u8], ss: usize, w: usize, h: usize) {
+unsafe fn place(from: *const u8, w: usize, h: usize, b: &mut [u8], p: usize) {
     inside(b, p, w, h);
-    assert!((h - 1) * ss + w <= s.len());
+    let to = b.as_mut_ptr().add(p);
     for y in 0..h {
-        for x in 0..w {
-            // SAFETY: just checked.
-            unsafe { put(b, p + y * S + x, ((get(b, p + y * S + x) + get(s, y * ss + x) + 1) >> 1) as u8) }
-        }
-    }
-}
-/// Half-pixel to the right of `s`, which starts two pixels early.
-fn half_h(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
-    inside(s, 0, w + 5, h);
-    assert!(p + (h - 1) * bs + w <= b.len());
-    for y in 0..h {
-        // SAFETY: just checked.
-        unsafe {
-            let px = |x| get(s, y * S + x);
-            let mut v = (px(0), px(1), px(2), px(3), px(4));
-            for x in 0..w {
-                let next = px(x + 5);
-                put(b, p + y * bs + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 16) >> 5));
-                v = (v.1, v.2, v.3, v.4, next);
+        let (from, to) = (from.add(y * S), to.add(y * S));
+        if w > 2 {
+            for x in (0..w).step_by(4) {
+                *(to.add(x) as *mut u32) = *(from.add(x) as *const u32);
             }
-        }
-    }
-}
-/// Half-pixel below `s`, which starts two rows early.
-fn half_v(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize, bs: usize) {
-    inside(s, 0, w, h + 5);
-    assert!(p + (h - 1) * bs + w <= b.len());
-    for x in 0..w {
-        // SAFETY: just checked.
-        unsafe {
-            let px = |y| get(s, y * S + x);
-            let mut v = (px(0), px(1), px(2), px(3), px(4));
-            for y in 0..h {
-                let next = px(y + 5);
-                put(b, p + y * bs + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 16) >> 5));
-                v = (v.1, v.2, v.3, v.4, next);
-            }
-        }
-    }
-}
-/// Half-pixel both ways; `s` starts two early both ways.
-fn half_hv(s: &[u8], w: usize, h: usize, b: &mut [u8], p: usize) {
-    let mut mid = [0i16; 16 * 21];
-    inside(s, 0, w + 5, h + 5);
-    inside(b, p, w, h);
-    assert!(w <= 16 && h <= 16);
-    for y in 0..h + 5 {
-        // SAFETY: just checked.
-        unsafe {
-            let px = |x| get(s, y * S + x);
-            let mut v = (px(0), px(1), px(2), px(3), px(4));
-            for x in 0..w {
-                let next = px(x + 5);
-                *mid.get_unchecked_mut(y * 16 + x) = tap(v.0, v.1, v.2, v.3, v.4, next) as i16;
-                v = (v.1, v.2, v.3, v.4, next);
-            }
-        }
-    }
-    for x in 0..w {
-        // SAFETY: just checked.
-        unsafe {
-            let m = |y: usize| *mid.get_unchecked(y * 16 + x) as i32;
-            let mut v = (m(0), m(1), m(2), m(3), m(4));
-            for y in 0..h {
-                let next = m(y + 5);
-                put(b, p + y * S + x, clip((tap(v.0, v.1, v.2, v.3, v.4, next) + 512) >> 10));
-                v = (v.1, v.2, v.3, v.4, next);
-            }
+        } else {
+            *(to as *mut u16) = *(from as *const u16);
         }
     }
 }
 
 /// Copies whole pixels.
 fn copy<const N: usize>(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
-    if x & 3 == 0 && w > 2 && x >= 0 && x as usize + w <= from.wide * N {
-        from.area::<N>(plane, x, y, w, h, b, p);
-        return;
-    }
-    let mut a = Area([0; S * 21]);
-    let s = from.area::<N>(plane, x, y, w, h, &mut a.0, 0);
     inside(b, p, w, h);
-    for y in 0..h {
-        if w > 2 {
-            // SAFETY: b is checked; the source is less than a row of `a`, which has more after it.
-            unsafe { words::copy_any(b, p + y * S, &a.0, s + y * S, w) }
-        } else {
-            b[p + y * S..][..w].copy_from_slice(&a.0[s + y * S..][..w]);
+    assert!(w <= 16 && h <= 16);
+    // SAFETY: just checked, and blocks of four pixels or more begin on a word boundary.
+    unsafe {
+        if x & 3 == 0 && w > 2 && x >= 0 && x as usize + w <= from.wide * N {
+            from.area::<N>(plane, x, y, w, h, b.as_mut_ptr().add(p));
+            return;
+        }
+        let mut a = Room::<{ S * 21 }>::uninit();
+        let a = a.as_mut_ptr() as *mut u8;
+        let s = from.area::<N>(plane, x, y, w, h, a);
+        for y in 0..h {
+            if w > 2 {
+                let a = core::slice::from_raw_parts(a, S * 21);
+                words::copy_any(b, p + y * S, a, s.offset_from(a.as_ptr()) as usize + y * S, w);
+            } else {
+                b[p + y * S..][..w].copy_from_slice(core::slice::from_raw_parts(s.add(y * S), w));
+            }
         }
     }
 }
@@ -507,40 +450,45 @@ pub fn move_luma(from: Picture, x: i32, y: i32, w: usize, h: usize, b: &mut [u8]
     if fx == 0 && fy == 0 {
         return copy::<16>(from, 0, x, y, w, h, b, p);
     }
-    let mut a = Area([0; S * 21]);
-    let s = from.area::<16>(0, x - 2, y - 2, w + 5, h + 5, &mut a.0, 0);
-    let s = &a.0[s..];
-    let (row, col) = (2 * S, 2); // from the start of s to the block's own pixels
-    let mut other = [0u8; 256];
-    match (fx, fy) {
-        (_, 0) => {
-            half_h(&s[row..], w, h, b, p, S);
-            if fx != 2 {
-                average(b, p, &s[row + col + (fx == 3) as usize..], S, w, h);
+    assert!(w <= 16 && h <= 16);
+    // SAFETY: with that everything fits: 21 rows of 24 pixels go in, 16 rows of 16 come out.
+    unsafe {
+        let (mut a, mut one, mut two) = (Room::<{ S * 21 }>::uninit(), Room::<{ S * 16 }>::uninit(), Room::<{ S * 17 }>::uninit());
+        let s = from.area::<16>(0, x - 2, y - 2, w + 5, h + 5, a.as_mut_ptr() as *mut u8) as *const u8;
+        let (one, two) = (one.as_mut_ptr() as *mut u8, two.as_mut_ptr() as *mut u8);
+        let (row, col) = (2 * S, 2); // from the start of s to the block's own pixels
+        let (right, below) = (s.add(row + (fy == 3) as usize * S), s.add(col + (fx == 3) as usize));
+        match (fx, fy) {
+            (_, 0) => {
+                vector::half_h(s.add(row), one, h);
+                if fx != 2 {
+                    vector::average(one, below.add(row), h);
+                }
+            }
+            (0, _) => {
+                vector::half_v(s.add(col), one, h);
+                if fy != 2 {
+                    vector::average(one, right.add(col), h);
+                }
+            }
+            (2, 2) => vector::half_hv(s, one, h),
+            (2, _) => {
+                vector::half_hv(s, one, h);
+                vector::half_h(right, two, h);
+                vector::average(one, two, h);
+            }
+            (_, 2) => {
+                vector::half_hv(s, one, h);
+                vector::half_v(below, two, h);
+                vector::average(one, two, h);
+            }
+            _ => {
+                vector::half_h(right, one, h);
+                vector::half_v(below, two, h);
+                vector::average(one, two, h);
             }
         }
-        (0, _) => {
-            half_v(&s[col..], w, h, b, p, S);
-            if fy != 2 {
-                average(b, p, &s[row + col + (fy == 3) as usize * S..], S, w, h);
-            }
-        }
-        (2, 2) => half_hv(s, w, h, b, p),
-        (2, _) => {
-            half_hv(s, w, h, b, p);
-            half_h(&s[row + (fy == 3) as usize * S..], w, h, &mut other, 0, 16);
-            average(b, p, &other, 16, w, h);
-        }
-        (_, 2) => {
-            half_hv(s, w, h, b, p);
-            half_v(&s[col + (fx == 3) as usize..], w, h, &mut other, 0, 16);
-            average(b, p, &other, 16, w, h);
-        }
-        _ => {
-            half_h(&s[row + (fy == 3) as usize * S..], w, h, b, p, S);
-            half_v(&s[col + (fx == 3) as usize..], w, h, &mut other, 0, 16);
-            average(b, p, &other, 16, w, h);
-        }
+        place(one, w, h, b, p);
     }
 }
 
@@ -550,23 +498,14 @@ pub fn move_chroma(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usi
     if fx == 0 && fy == 0 {
         return copy::<8>(from, plane, x, y, w, h, b, p);
     }
-    let mut a = Area([0; S * 21]);
-    let s = from.area::<8>(plane, x, y, w + 1, h + 1, &mut a.0, 0);
-    let s = &a.0[s..];
-    let k = [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy];
-    inside(s, 0, w + 1, h + 1);
-    inside(b, p, w, h);
-    for y in 0..h {
-        // SAFETY: just checked.
-        unsafe {
-            let px = |x, y| (get(s, y * S + x), get(s, y * S + S + x));
-            let mut l = px(0, y);
-            for x in 0..w {
-                let r = px(x + 1, y);
-                put(b, p + y * S + x, ((k[0] * l.0 + k[1] * r.0 + k[2] * l.1 + k[3] * r.1 + 32) >> 6) as u8);
-                l = r;
-            }
-        }
+    assert!(w <= 8 && h <= 8 && h & 1 == 0);
+    // SAFETY: with that everything fits.
+    unsafe {
+        let (mut a, mut one) = (Room::<{ S * 9 }>::uninit(), Room::<{ S * 8 }>::uninit());
+        let s = from.area::<8>(plane, x, y, w + 1, h + 1, a.as_mut_ptr() as *mut u8);
+        let one = one.as_mut_ptr() as *mut u8;
+        vector::blend(s, one, h, [(8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy]);
+        place(one, w, h, b, p);
     }
 }
 
@@ -583,6 +522,7 @@ static TC0: [[u8; 3]; 52] = [
 ];
 
 /// How strongly an edge is smoothed at a given quality.
+#[derive(Clone, Copy)]
 pub struct Edge {
     alpha: i32,
     beta: i32,
@@ -598,110 +538,29 @@ impl Edge {
     }
 }
 
-/// Whether four rows of pixels do not change across the edge: smoothing would leave them as they are.
-/// Most of a screen is like that. SAFETY: four rows or columns on each side must be inside.
-#[inline(always)]
-unsafe fn flat<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
-    if UPRIGHT {
-        (0..4).all(|i| {
-            let w = words::word(d, at + i * S);
-            w == words::word(d, at + i * S - 4) && w == w.rotate_left(8)
-        })
-    } else {
-        let w = words::word(d, at - 4 * S);
-        (1..8).all(|i| w == words::word(d, at - 4 * S + i * S))
-    }
-}
-
-/// The same for a whole edge of chroma, eight pixels long.
-#[inline(always)]
-unsafe fn flat_chroma<const UPRIGHT: bool>(d: &[u8], at: usize) -> bool {
-    if UPRIGHT {
-        (0..8).all(|i| {
-            let w = words::word(d, at + i * S);
-            w == words::word(d, at + i * S - 4) && w == w.rotate_left(8)
-        })
-    } else {
-        (0..8).step_by(4).all(|x| {
-            let w = words::word(d, at + x - 2 * S);
-            (1..4).all(|i| w == words::word(d, at + x - 2 * S + i * S))
-        })
-    }
-}
-
-/// Smooths one edge, upright or level, whose far side begins at `at`. `bs` has a strength for each
-/// quarter of the edge. False if nothing changed.
-pub fn smooth<const UPRIGHT: bool, const LUMA: bool>(d: &mut [u8], at: usize, bs: [u8; 4], e: &Edge) -> bool {
-    let mut touched = false;
-    let (across, along) = if UPRIGHT { (1, S) } else { (S, 1) };
-    let n = if LUMA { 4 } else { 2 };
-    let reach = if LUMA { 4 } else { 2 };
-    assert!(at >= reach * across && at + (4 * n - 1) * along + (reach - 1) * across < d.len());
-    // SAFETY: this and all pixels below are inside, as just checked.
-    if !LUMA && unsafe { flat_chroma::<UPRIGHT>(d, at) } {
-        return false;
-    }
-    for (k, bs) in bs.into_iter().enumerate() {
-        if bs == 0 || (LUMA && unsafe { flat::<UPRIGHT>(d, at + k * 4 * along) }) {
+/// The limits for the sixteen places along an edge: all of luma, or half for each colour. `bs` has a
+/// strength for each quarter of the edge; 4 is for whole edges only.
+pub fn limits(e: [&Edge; 2], bs: [u8; 4], luma: bool) -> Limits {
+    let mut l = Limits { beta: [0; 4], alpha: [[0; 4]; 2], off: [!0; 4], most: [0; 4], minus: [0; 4] };
+    for i in 0..4 {
+        let e = e[i / 2];
+        let (a, b) = if luma { (bs[i], bs[i]) } else { (bs[i % 2 * 2], bs[i % 2 * 2 + 1]) };
+        if e.off() {
             continue;
         }
-        for i in 0..n {
-            let q = at + (k * n + i) * along;
-            let px = |i: usize| unsafe { get(d, i) };
-            let (p1, p0, q0, q1) = (px(q - 2 * across), px(q - across), px(q), px(q + across));
-            if (p0 - q0).abs() >= e.alpha || (p1 - p0).abs() >= e.beta || (q1 - q0).abs() >= e.beta {
-                continue;
-            }
-            touched = true;
-            let (p2, q2, p3, q3) = if LUMA {
-                (px(q - 3 * across), px(q + 2 * across), px(q - 4 * across), px(q + 3 * across))
-            } else {
-                (0, 0, 0, 0)
-            };
-            let mut set = |i: usize, v: u8| unsafe { put(d, i, v) };
-            if !LUMA {
-                if bs == 4 {
-                    set(q - across, ((2 * p1 + p0 + q1 + 2) >> 2) as u8);
-                    set(q, ((2 * q1 + q0 + p1 + 2) >> 2) as u8);
-                } else {
-                    let tc = e.tc0[bs as usize - 1] as i32 + 1;
-                    let v = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-                    set(q - across, clip(p0 + v));
-                    set(q, clip(q0 - v));
-                }
-                continue;
-            }
-            let (ap, aq) = ((p2 - p0).abs() < e.beta, (q2 - q0).abs() < e.beta);
-            if bs == 4 {
-                let close = (p0 - q0).abs() < (e.alpha >> 2) + 2;
-                if close && ap {
-                    set(q - across, ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u8);
-                    set(q - 2 * across, ((p2 + p1 + p0 + q0 + 2) >> 2) as u8);
-                    set(q - 3 * across, ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u8);
-                } else {
-                    set(q - across, ((2 * p1 + p0 + q1 + 2) >> 2) as u8);
-                }
-                if close && aq {
-                    set(q, ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as u8);
-                    set(q + across, ((p0 + q0 + q1 + q2 + 2) >> 2) as u8);
-                    set(q + 2 * across, ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u8);
-                } else {
-                    set(q, ((2 * q1 + q0 + p1 + 2) >> 2) as u8);
-                }
-            } else {
-                let tc0 = e.tc0[bs as usize - 1] as i32;
-                let tc = tc0 + ap as i32 + aq as i32;
-                let v = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-                set(q - across, clip(p0 + v));
-                set(q, clip(q0 - v));
-                if ap {
-                    set(q - 2 * across, (p1 + ((p2 + ((p0 + q0 + 1) >> 1) - 2 * p1) >> 1).clamp(-tc0, tc0)) as u8);
-                }
-                if aq {
-                    set(q + across, (q1 + ((q2 + ((p0 + q0 + 1) >> 1) - 2 * q1) >> 1).clamp(-tc0, tc0)) as u8);
-                }
-            }
-        }
+        // Two places each for a and b
+        let four = |f: &dyn Fn(u8) -> i32| (f(a) as u32 & 255 | (f(b) as u32 & 255) << 16) * 0x101;
+        let most = |bs: u8| match bs {
+            0 => 0,
+            4 => (e.alpha >> 2) + 1,
+            _ => e.tc0[bs as usize - 1] as i32 + !luma as i32,
+        };
+        l.beta[i] = four(&|_| e.beta - 1);
+        l.alpha[0][i] = four(&|_| (e.alpha - 1) >> 1);
+        l.alpha[1][i] = four(&|_| e.alpha >> 1);
+        l.off[i] = four(&|bs| if bs == 0 { 255 } else { 0 });
+        l.most[i] = four(&most);
+        l.minus[i] = four(&|bs| -most(bs));
     }
-    touched
+    l
 }

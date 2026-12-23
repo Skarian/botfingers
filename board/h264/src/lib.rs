@@ -7,6 +7,7 @@
 //!
 //! Two processors share the work, see line.rs.
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 
 mod bits;
 mod cavlc;
@@ -15,6 +16,7 @@ mod line;
 mod painter;
 mod pixels;
 mod reader;
+mod vector;
 mod words;
 
 use bits::Bits;

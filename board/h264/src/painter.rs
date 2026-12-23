@@ -3,6 +3,7 @@
 use crate::line::*;
 use crate::pixels::*;
 use crate::reader::{chroma_qp, Slice, BLOCK_X, BLOCK_Y};
+use crate::vector::{self, Rows};
 use crate::{words, MAX_BLOCKS, MAX_WIDE};
 
 /// The last pixels of a macroblock before smoothing: its bottom row or right column.
@@ -22,8 +23,11 @@ pub struct Canvas {
     /// The last pixels of the rim above `corner_at`, which that macroblock has overwritten.
     corner: [u8; 3],
     corner_at: usize,
-    y: Words<[u8; S * 20]>,
-    c: Words<[u8; S * 10]>,
+    y: Rows<{ S * 20 }>,
+    c: Rows<{ S * 10 }>,
+    /// The macroblock on its side, with the last pixels of its left neighbour, to smooth its upright edges.
+    y_turned: Rows<{ 16 * 32 }>,
+    c_turned: Rows<{ 16 * 16 }>,
     block4: [i32; 16],
     block8: [i32; 64],
 }
@@ -34,8 +38,10 @@ impl Canvas {
             left: RIM,
             corner: [0; 3],
             corner_at: 0,
-            y: Words([0; S * 20]),
-            c: Words([0; S * 10]),
+            y: Rows([0; S * 20]),
+            c: Rows([0; S * 10]),
+            y_turned: Rows([0; 16 * 32]),
+            c_turned: Rows([0; 16 * 16]),
             block4: [0; 16],
             block8: [0; 64],
         }
@@ -47,7 +53,7 @@ impl Canvas {
 }
 
 /// The macroblock's first pixel in Canvas::y, and in Canvas::c for U and V.
-const Y0: usize = 4 * S + 8;
+const Y0: usize = 4 * S + 16;
 const C0: [usize; 2] = [2 * S + 8, 2 * S + 24];
 
 pub struct Painter<'a> {
@@ -231,28 +237,61 @@ impl<'a> Painter<'a> {
     }
     /// The upright or the level edges. True if pixels of the neighbour changed.
     fn smooth_way<const UPRIGHT: bool>(&mut self, h: &Head, strength: &[[u8; 4]; 4], next_qp: i32) -> bool {
+        if *strength == [[0; 4]; 4] {
+            return false;
+        }
         let (mut touched, mine) = (false, h.qp as i32);
-        let across = if UPRIGHT { 1 } else { S };
-        for (edge, &bs) in strength.iter().enumerate() {
-            if bs == [0; 4] {
-                continue;
-            }
-            let qp = if edge == 0 { next_qp } else { mine };
-            let new = |a: i32, b: i32| Edge::new((a + b + 1) >> 1, self.s.alpha, self.s.beta);
-            // 8x8 blocks have no luma edge in their middle; chroma has only every other edge.
-            if edge & 1 == 0 || !h.eights {
-                let e = new(mine, qp);
-                if !e.off() {
-                    touched |= smooth::<UPRIGHT, true>(&mut self.f.y.0, Y0 + edge * 4 * across, bs, &e) && edge == 0;
+        let new = |a: i32, b: i32| Edge::new((a + b + 1) >> 1, self.s.alpha, self.s.beta);
+        let f = &mut *self.f;
+        let colours = strength[0] != [0; 4] || strength[2] != [0; 4];
+        let (y, c) = (f.y.0.as_mut_ptr(), f.c.0.as_mut_ptr());
+        let (yt, ct) = (f.y_turned.0.as_mut_ptr(), f.c_turned.0.as_mut_ptr());
+        // SAFETY: all rows are inside these four; turned, the macroblock begins at row 16 or 8.
+        unsafe {
+            let turn = |back: bool| {
+                let both = |a: *mut u8, b: *mut u8, t: *mut u8| {
+                    if back {
+                        vector::turn(t, t.add(8 * 16), 16, a, b, S);
+                    } else {
+                        vector::turn(a, b, S, t, t.add(8 * 16), 16);
+                    }
+                };
+                both(y.add(Y0), y.add(Y0 + 8 * S), yt.add(16 * 16));
+                if strength[0] != [0; 4] {
+                    both(y.add(Y0 - 16), y.add(Y0 - 16 + 8 * S), yt);
                 }
+                if colours {
+                    both(c.add(C0[0] - 8), c.add(C0[1] - 8), ct);
+                }
+            };
+            if UPRIGHT {
+                turn(false);
             }
-            if edge & 1 == 0 {
-                for (p, offset) in C0.into_iter().zip(self.s.chroma_qp) {
-                    let e = new(chroma_qp(mine, offset), chroma_qp(qp, offset));
+            let (y, u, v, step) =
+                if UPRIGHT { (yt.add(16 * 16), ct.add(8 * 16), ct.add(8 * 16 + 8), 16) } else { (y.add(Y0), c.add(C0[0]), c.add(C0[1]), S) };
+            for (edge, &bs) in strength.iter().enumerate() {
+                if bs == [0; 4] {
+                    continue;
+                }
+                let qp = if edge == 0 { next_qp } else { mine };
+                let strong = bs[0] == 4;
+                // 8x8 blocks have no luma edge in their middle; chroma has only every other edge.
+                if edge & 1 == 0 || !h.eights {
+                    let e = new(mine, qp);
                     if !e.off() {
-                        touched |= smooth::<UPRIGHT, false>(&mut self.f.c.0, p + edge * 2 * across, bs, &e) && edge == 0;
+                        touched |= vector::edge(y.add(edge * 4 * step), step, &limits([&e; 2], bs, true), strong) && edge == 0;
                     }
                 }
+                if edge & 1 == 0 {
+                    let e = self.s.chroma_qp.map(|offset| new(chroma_qp(mine, offset), chroma_qp(qp, offset)));
+                    if !(e[0].off() && e[1].off()) {
+                        let at = edge * 2 * step;
+                        touched |= vector::edge_colour(u.add(at), v.add(at), step, &limits([&e[0], &e[1]], bs, false), strong) && edge == 0;
+                    }
+                }
+            }
+            if UPRIGHT {
+                turn(true);
             }
         }
         touched
