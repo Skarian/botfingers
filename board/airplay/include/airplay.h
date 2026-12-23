@@ -9,11 +9,12 @@ typedef struct {
     const char *name, *id;     // id: such as 02:42:4F:54:00:01
     uint16_t width, height;    // the picture must fit in this
     uint16_t timing_port, video_port; // UDP and TCP
+    uint16_t sound_ports[2];   // UDP; what comes there is not needed, but an iPad insists on sending it
     uint8_t fps;
 } air_receiver;
 
-// What the network's list of services must say of it, as _airplay._tcp.
-void air_service(const air_receiver *us, void (*each)(const char *name, size_t name_len, const char *value, size_t value_len));
+// What the network's list of services must say of it, as _airplay._tcp or, for sound, as _raop._tcp.
+void air_service(const air_receiver *us, bool sound, void (*each)(const char *name, size_t name_len, const char *value, size_t value_len));
 
 // The conversation, over a TCP connection.
 typedef struct {

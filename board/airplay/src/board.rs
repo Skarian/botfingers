@@ -21,6 +21,7 @@ pub struct Us {
     height: u16,
     timing_port: u16,
     video_port: u16,
+    sound_ports: [u16; 2],
     fps: u8,
 }
 #[repr(C)]
@@ -52,13 +53,13 @@ unsafe fn text<'a>(s: *const c_char) -> &'a str {
 }
 unsafe fn receiver<'a>(us: *const Us) -> Receiver<'a> {
     let u = &*us;
-    let Us { width, height, fps, timing_port, video_port, .. } = *u;
-    Receiver { name: text(u.name), id: text(u.id), width, height, fps, timing_port, video_port }
+    let Us { width, height, fps, timing_port, video_port, sound_ports, .. } = *u;
+    Receiver { name: text(u.name), id: text(u.id), width, height, fps, timing_port, video_port, sound_ports }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn air_service(us: *const Us, each: extern "C" fn(*const u8, usize, *const u8, usize)) {
-    talk::service(&receiver(us), |k, v| each(k.as_ptr(), k.len(), v.as_ptr(), v.len()));
+pub unsafe extern "C" fn air_service(us: *const Us, sound: bool, each: extern "C" fn(*const u8, usize, *const u8, usize)) {
+    talk::service(&receiver(us), sound, |k, v| each(k.as_ptr(), k.len(), v.as_ptr(), v.len()));
 }
 
 #[no_mangle]

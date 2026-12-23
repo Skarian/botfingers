@@ -21,7 +21,7 @@ static const char *TAG = "air";
 #define CLOCK_US 3000000    // how often it must be asked for the time, as UxPlay does
 
 static char id[18];
-static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, .timing_port = 7010, .video_port = 7100, .fps = 30};
+static air_receiver us = {.name = NAME, .id = id, .width = 1280, .height = 720, .timing_port = 7010, .video_port = 7100, .sound_ports = {7011, 7012}, .fps = 30};
 static int talk = -1, video = -1, clock_socket;
 static uint32_t sender;
 static uint16_t clock_port;
@@ -53,6 +53,13 @@ static int door(int port) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     ESP_ERROR_CHECK(s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 2) ? ESP_FAIL : ESP_OK);
+    return s;
+}
+
+static int box(int port) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
+    ESP_ERROR_CHECK(s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
     return s;
 }
 
@@ -121,9 +128,8 @@ static bool watch(bool *full, int *bytes) {
 
 static void work(void *arg) {
     int front = door(PORT), side = door(us.video_port);
-    clock_socket = socket(AF_INET, SOCK_DGRAM, 0);
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(us.timing_port)};
-    ESP_ERROR_CHECK(bind(clock_socket, (struct sockaddr *)&a, sizeof a) ? ESP_FAIL : ESP_OK);
+    int sound[] = {box(us.sound_ports[0]), box(us.sound_ports[1])};
+    clock_socket = box(us.timing_port);
     uint8_t ask[32] = {0x80, 0xd2, 0, 7}, said[64];
     int64_t heard = 0, asked = 0, since = 0;
     int bytes = 0, waits = 0;
@@ -131,8 +137,8 @@ static void work(void *arg) {
     for (;;) {
         fd_set ready;
         FD_ZERO(&ready);
-        int all[] = {front, side, clock_socket, talk, full ? -1 : video}, most = 0;
-        for (int i = 0; i < 5; i++)
+        int all[] = {front, side, clock_socket, sound[0], sound[1], talk, full ? -1 : video}, most = 0;
+        for (int i = 0; i < sizeof all / sizeof *all; i++)
             if (all[i] >= 0) {
                 FD_SET(all[i], &ready);
                 if (all[i] > most) most = all[i];
@@ -177,6 +183,9 @@ static void work(void *arg) {
             int n = recv(clock_socket, said, sizeof said, MSG_DONTWAIT);
             if (n >= 32) memcpy(ask + 8, said + 24, 8);
         }
+        for (int i = 0; i < 2; i++)
+            if (FD_ISSET(sound[i], &ready))
+                while (recv(sound[i], said, sizeof said, MSG_DONTWAIT) >= 0) {} // nobody listens here
         if (talk >= 0 && FD_ISSET(talk, &ready)) {
             heard = now;
             if (!converse()) end("it said goodbye");
@@ -201,19 +210,27 @@ static void work(void *arg) {
     }
 }
 
+static const char *kind;
 static void note(const char *name, size_t name_len, const char *value, size_t value_len) {
     char k[16];
     snprintf(k, sizeof k, "%.*s", (int)name_len, name);
-    ESP_ERROR_CHECK(mdns_service_txt_item_set_with_explicit_value_len("_airplay", "_tcp", k, value, value_len));
+    ESP_ERROR_CHECK(mdns_service_txt_item_set_with_explicit_value_len(kind, "_tcp", k, value, value_len));
+}
+static void announce(const char *name, const char *as, bool sound) {
+    ESP_ERROR_CHECK(mdns_service_add(name, as, "_tcp", PORT, NULL, 0));
+    kind = as;
+    air_service(&us, sound, note);
 }
 
 void air_start(void) {
     uint8_t m[6];
+    char sound[13 + sizeof NAME];
     ESP_ERROR_CHECK(esp_read_mac(m, ESP_MAC_WIFI_STA));
     snprintf(id, sizeof id, MACSTR, MAC2STR(m));
+    snprintf(sound, sizeof sound, "%02X%02X%02X%02X%02X%02X@%s", MAC2STR(m), NAME);
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set("botfingers-board"));
-    ESP_ERROR_CHECK(mdns_service_add(NAME, "_airplay", "_tcp", PORT, NULL, 0));
-    air_service(&us, note);
+    announce(NAME, "_airplay", false);
+    announce(sound, "_raop", true);
     configASSERT(xTaskCreatePinnedToCoreWithCaps(work, "air", 12288, NULL, 15, NULL, 0, MALLOC_CAP_SPIRAM) == pdPASS);
 }

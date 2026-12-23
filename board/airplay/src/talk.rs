@@ -7,8 +7,9 @@ use Value::*;
 
 pub const VERSION: &str = "220.68";
 pub const MODEL: &str = "AppleTV3,2";
-/// What UxPlay offers without pairing (bit 27), and without sound (bits 9, 10 and 18 to 21): that stays on the device.
-pub const FEATURES: u64 = 0x527F_FEE6 & !0x3C_0600;
+/// What UxPlay offers without pairing (bit 27). Sound (bits 9, 10 and 18 to 21) must be among it although
+/// nobody hears it here: without, an iPad sends its screen but says "Connecting..." for ever.
+pub const FEATURES: u64 = 0x527F_FEE6;
 const PI: &str = "2e388006-13ba-4041-9a67-25dd4a43d536";
 
 /// This board, as the sender sees it.
@@ -21,6 +22,7 @@ pub struct Receiver<'a> {
     pub fps: u8,
     pub timing_port: u16, // UDP
     pub video_port: u16,  // TCP
+    pub sound_ports: [u16; 2], // UDP: the sound, and what is said about it
 }
 
 /// What a request changes.
@@ -104,7 +106,7 @@ impl Talk {
             (b"GET", b"/info") => Answer::Plist(info(us, room)?),
             (b"SETUP", _) => Answer::Plist(self.setup(us, body, room, &mut news)?),
             (b"RECORD", _) => {
-                more = "Audio-Latency: 0\r\n";
+                more = "Audio-Latency: 11025\r\n";
                 Answer::Empty
             }
             (b"GET_PARAMETER", _) if body.starts_with(b"volume") => Answer::Params(give(b"volume: 0.000000\r\n")?),
@@ -152,9 +154,14 @@ impl Talk {
         let Some(streams) = asked.get("streams") else {
             return plist::write(&Dict(&[("timingPort", Number(us.timing_port as u64)), ("eventPort", Number(0))]), room);
         };
-        // Sound is not offered, so there is only one.
+        // The video's comes first; sound has its own later, when there is some.
         let stream = streams.item(0)?;
-        if stream.get("type")?.number()? != VIDEO {
+        let kind = stream.get("type")?.number()?;
+        if kind == SOUND {
+            let ports = [("dataPort", Number(us.sound_ports[0] as u64)), ("controlPort", Number(us.sound_ports[1] as u64)), ("type", Number(SOUND))];
+            return plist::write(&Dict(&[("streams", List(&[Dict(&ports)]))]), room);
+        }
+        if kind != VIDEO {
             return None;
         }
         let (key, mut digits) = (self.key?, [0; 20]);
@@ -167,6 +174,7 @@ impl Talk {
     }
 }
 const VIDEO: u64 = 110;
+const SOUND: u64 = 96;
 
 /// Nobody checks it, as we offer no pairing.
 fn public_key(us: &Receiver) -> [u8; 32] {
@@ -191,6 +199,10 @@ fn info(us: &Receiver, room: &mut [u8]) -> Option<usize> {
         ("overscanned", Yes(false)),
         ("features", Number(14)),
     ])];
+    let latency = |kind| [("type", Number(kind)), ("inputLatencyMicros", Number(0)), ("audioType", Text("default")), ("outputLatencyMicros", Yes(false))];
+    let format = |kind| [("audioOutputFormats", Number(0x3FF_FFFC)), ("type", Number(kind)), ("audioInputFormats", Number(0x3FF_FFFC))];
+    let (l, f) = ([latency(100), latency(101)], [format(100), format(101)]);
+    let (latencies, formats) = ([Dict(&l[0]), Dict(&l[1])], [Dict(&f[0]), Dict(&f[1])]);
     let all = [
         ("deviceID", Text(us.id)),
         ("macAddress", Text(us.id)),
@@ -204,13 +216,17 @@ fn info(us: &Receiver, room: &mut [u8]) -> Option<usize> {
         ("sourceVersion", Text(VERSION)),
         ("keepAliveSendStatsAsBody", Yes(true)),
         ("model", Text(MODEL)),
+        ("initialVolume", Fraction(0.)),
+        ("audioLatencies", List(&latencies)),
+        ("audioFormats", List(&formats)),
         ("displays", List(&screen)),
     ];
     plist::write(&Dict(&all), room)
 }
 
-/// What the network's list of services says of this board (_airplay._tcp): calls `each` with names and values.
-pub fn service(us: &Receiver, mut each: impl FnMut(&str, &str)) {
+/// What the network's list of services says of this board: calls `each` with names and values, for
+/// _airplay._tcp or, if `sound`, for _raop._tcp.
+pub fn service(us: &Receiver, sound: bool, mut each: impl FnMut(&str, &str)) {
     let (mut hex, mut features) = ([0; 64], [0; 16]);
     let digit = |v: u8| b"0123456789abcdef"[v as usize & 15];
     for (i, b) in public_key(us).into_iter().enumerate() {
@@ -223,11 +239,17 @@ pub fn service(us: &Receiver, mut each: impl FnMut(&str, &str)) {
     }
     features[10..14].copy_from_slice(b",0x0");
     let text = |d| core::str::from_utf8(d).unwrap_or_default();
-    for (k, v) in [
-        ("deviceid", us.id), ("features", text(&features[..14])), ("pw", "false"), ("flags", "0x4"), ("model", MODEL),
-        ("pk", text(&hex)), ("pi", PI), ("srcvers", VERSION), ("vv", "2"),
-    ] {
-        each(k, v);
+    let (features, pk) = (text(&features[..14]), text(&hex));
+    let mut say = |all: &[(&str, &str)]| all.iter().for_each(|(k, v)| each(k, v));
+    say(&[("pw", "false"), ("pk", pk), ("vv", "2")]);
+    if sound {
+        say(&[
+            ("ch", "2"), ("cn", "0,1,2,3"), ("da", "true"), ("et", "0,3,5"), ("ft", features), ("am", MODEL), ("md", "0,1,2"),
+            ("rhd", "5.6.0.0"), ("sf", "0x4"), ("sr", "44100"), ("ss", "16"), ("sv", "false"), ("tp", "UDP"), ("txtvers", "1"),
+            ("vs", VERSION), ("vn", "65537"),
+        ]);
+    } else {
+        say(&[("deviceid", us.id), ("features", features), ("flags", "0x4"), ("model", MODEL), ("pi", PI), ("srcvers", VERSION)]);
     }
 }
 

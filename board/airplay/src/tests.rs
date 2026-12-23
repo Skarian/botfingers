@@ -11,7 +11,7 @@ impl Cipher for Soft {
     }
 }
 
-const US: Receiver = Receiver { name: "test", id: "02:42:4F:54:00:01", width: 1280, height: 720, fps: 30, timing_port: 7010, video_port: 7100 };
+const US: Receiver = Receiver { name: "test", id: "02:42:4F:54:00:01", width: 1280, height: 720, fps: 30, timing_port: 7010, video_port: 7100, sound_ports: [7011, 7012] };
 
 /// The same numbers as the program that asked UxPlay's own C code for the keys below.
 fn noise(seed: &mut u32) -> u8 {
@@ -108,6 +108,8 @@ fn converse(id: u64) -> ([u8; 16], [u8; 16]) {
     assert_eq!(Reader::open(&a).unwrap().get("streams").unwrap().item(0).unwrap().get("dataPort").unwrap().number(), Some(7100));
     assert_eq!(ask("POST /feedback", b"").1, News::default());
     let sound = plist(Dict(&[("streams", List(&[Dict(&[("type", Number(96))])]))]));
+    let a = ask("SETUP rtsp://x/1", &sound).0;
+    assert_eq!(Reader::open(&a).unwrap().get("streams").unwrap().item(0).unwrap().get("controlPort").unwrap().number(), Some(7012));
     assert!(!ask("TEARDOWN rtsp://x/1", &sound).1.ended);
     assert!(ask("TEARDOWN rtsp://x/1", b"").1.ended);
     news.video.unwrap()
