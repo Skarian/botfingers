@@ -160,7 +160,9 @@ static bool take(const ble_addr_t *who) {
 
 // Every how many 1.25 ms the two talk. Often, because Wi-Fi spoils some of it, and Android takes a finger that it has not
 // heard of for 40 ms for one that stands still: a flick then has no speed. On a weak link 4 s may pass without a word.
+static int wish;
 static void pace(int interval) {
+    wish = interval;
     struct ble_gap_upd_params p = {.itvl_min = interval > 9 ? 9 : interval, .itvl_max = interval, .latency = 0, .supervision_timeout = 400};
     ble_gap_update_params(phone, &p);
 }
@@ -187,7 +189,8 @@ static int event(struct ble_gap_event *e, void *arg) {
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (!ble_gap_conn_find(e->conn_update.conn_handle, &d))
             ESP_LOGI(TAG, "pace: every %d us, latency %d, status %d", d.conn_itvl * 1250, d.conn_latency, e->conn_update.status);
-        if (e->conn_update.status && phone >= 0) pace(12); // some take no less than 11.25 or 15 ms
+        // Both asked for a change at once: that is no refusal, so ask again. But some take no less than 11.25 or 15 ms.
+        if (e->conn_update.status && phone >= 0) pace(e->conn_update.status == BLE_HS_HCI_ERR(BLE_ERR_DIFF_TRANS_COLL) ? wish : 12);
         // An iPad then goes to a latency of 4 by itself, and refuses every wish for less.
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
