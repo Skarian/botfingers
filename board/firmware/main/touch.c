@@ -22,7 +22,8 @@ static const char *TAG = "touch";
 #define PAIRING_MS (3 * 60 * 1000)
 #define LATE_MS 25  // half of what makes Android forget a finger's speed, and some
 #define PRIORITY 18 // above the video
-#define SEND_MS 200 // how long a report waits for room
+#define SEND_MS 1000 // how long a report may take
+#define LIFT_MS 5000 // the one that lifts the fingers: longer than a link lives without a word
 
 void ble_store_config_init(void); // has no header
 
@@ -147,6 +148,7 @@ static int event(struct ble_gap_event *e, void *arg) {
         if (!ble_gap_conn_find(e->conn_update.conn_handle, &d))
             ESP_LOGI(TAG, "pace: every %d us, latency %d, status %d", d.conn_itvl * 1250, d.conn_latency, e->conn_update.status);
         if (e->conn_update.status && phone >= 0) pace(12); // some take no less than 11.25 or 15 ms
+        // An iPad then goes to a latency of 4 by itself, and refuses every wish for less.
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (e->enc_change.status || ble_gap_conn_find(e->enc_change.conn_handle, &d)) {
@@ -205,9 +207,9 @@ static int64_t delivered;                 // when the last report was
 static int longest;                       // ms between two of this action's
 
 // Returns when the phone has it: only so the next ones keep their distance after a delay.
-static bool send(const hands_report *r) {
+static bool send(const hands_report *r, int ms) {
     int64_t t = esp_timer_get_time();
-    for (bool sent = false; phone >= 0 && esp_timer_get_time() - t < SEND_MS * 1000; vTaskDelay(1)) {
+    for (bool sent = false; phone >= 0 && esp_timer_get_time() - t < ms * 1000LL; vTaskDelay(1)) {
         if (!sent) {
             struct os_mbuf *m = ble_hs_mbuf_from_flat(r->data, r->len);
             int e = m ? ble_gatts_notify_custom(phone, inputs[r->id], m) : BLE_HS_ENOMEM;
@@ -224,6 +226,17 @@ static bool send(const hands_report *r) {
         }
     }
     return false;
+}
+
+// Nothing may stay down after an action that broke off. Each finger is first lifted where it was, and only then is none there:
+// an iPad takes a finger that is just missing for one that still stands there.
+static void let_go(hands_report last) {
+    if (last.id == HANDS_TOUCH) {
+        for (int i = 0; i < HANDS_FINGERS; i++) last.data[i * 6] &= ~1;
+        send(&last, LIFT_MS);
+    }
+    static const hands_report up[] = {{.id = HANDS_TOUCH, .len = 31}, {.id = HANDS_KEYS, .len = 8}, {.id = HANDS_MEDIA, .len = 2}};
+    for (int i = 0; i < 3; i++) send(&up[i], LIFT_MS);
 }
 
 const char *touch_do(const char *line) {
@@ -246,10 +259,9 @@ const char *touch_do(const char *line) {
         int64_t early = start + r.at * 1000LL - esp_timer_get_time();
         if (early > 0) vTaskDelay(pdMS_TO_TICKS((early + 999) / 1000));
         else if (early < -20000) start -= early; // the link held it up: go on at the right pace from here
-        if (!send(&r)) {
-            wrong = "a report did not reach the device";
-            static const hands_report up[] = {{.id = HANDS_TOUCH, .len = 31}, {.id = HANDS_KEYS, .len = 8}, {.id = HANDS_MEDIA, .len = 2}};
-            for (int i = 0; i < 3; i++) send(&up[i]); // nothing may stay down
+        if (!send(&r, SEND_MS)) {
+            wrong = "the Bluetooth link broke off in the middle: look at the screen before you go on";
+            let_go(r);
         }
     }
     ESP_LOGI(TAG, "%s; at most %d ms between two reports", wrong ?: "done", longest);
