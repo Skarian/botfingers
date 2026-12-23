@@ -87,7 +87,7 @@ static void video(void *arg) {
             taskEXIT_CRITICAL(&lock);
             begun = false;
             first = true;
-            packets = bytes = late = lost_before = 0;
+            packets = bytes = late = lost = lost_before = 0;
             video_new();
             screen_clear();
             clear = true;
