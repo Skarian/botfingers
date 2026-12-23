@@ -92,7 +92,7 @@ pub fn parse<'a>(line: &'a str, points: &'a mut [Point; POINTS]) -> Result<Actio
         let mut x = whole as f32;
         if !part.is_empty() && part.len() < 6 {
             let p: u32 = part.parse().map_err(|_| bad)?;
-            x += p as f32 / libm::powf(10., part.len() as f32);
+            x += p as f32 / 10u32.pow(part.len() as u32) as f32;
         }
         *v.get_mut(n).ok_or(c"too many numbers")? = x;
         n += 1;

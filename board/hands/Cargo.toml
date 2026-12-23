@@ -3,6 +3,3 @@ name = "hands"
 version = "0.1.0"
 edition = "2021"
 description = "What fingers and keys do, as the reports of a Bluetooth touch screen and keyboard"
-
-[dependencies]
-libm = { version = "0.2", default-features = false }

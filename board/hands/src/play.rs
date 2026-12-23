@@ -61,8 +61,24 @@ pub struct Play<'a> {
     step: u32,
 }
 
+extern "C" {
+    fn sqrtf(x: f32) -> f32;
+}
+fn hypot(x: f32, y: f32) -> f32 {
+    unsafe { sqrtf(x * x + y * y) }
+}
+/// Cosine and sine. A library's would take 3 to 8 KB of the memory that Wi-Fi and Bluetooth need.
+fn direction(angle: f32) -> (f32, f32) {
+    let a = angle / 32.;
+    let q = a * a;
+    let (mut c, mut s) = (1. - q / 2. + q * q / 24., a * (1. - q / 6. + q * q / 120.));
+    for _ in 0..5 {
+        (c, s) = (c * c - s * s, 2. * s * c); // twice the angle
+    }
+    (c, s)
+}
 fn length(a: Point, b: Point) -> f32 {
-    libm::hypotf(b.x - a.x, b.y - a.y)
+    hypot(b.x - a.x, b.y - a.y)
 }
 fn between(a: Point, b: Point, t: f32) -> Point {
     Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
@@ -93,8 +109,8 @@ impl<'a> Play<'a> {
                 }
                 let part = |a: Point, b: Point| (((b.x - a.x) / short).abs(), ((b.y - a.y) / short).abs());
                 let (dx, dy) = part(from, to);
-                let far = libm::hypotf(dx, dy);
-                let times = if flick { 1 } else { libm::ceilf(dx.max(dy) / STROKE - 1e-4).max(1.) as u32 };
+                let far = hypot(dx, dy);
+                let times = if flick { 1 } else { ((dx.max(dy) / STROKE + 0.9999) as u32).max(1) };
                 let mut points = [Point::default(); POINTS];
                 points[0] = from;
                 points[1] = between(from, to, 1. / times as f32);
@@ -194,7 +210,8 @@ impl Strokes {
             Path::Ring { at, radius, angle } => {
                 let r = radius.0 + (radius.1 - radius.0) * s - back;
                 let a = (angle.0 + (angle.1 - angle.0) * s).to_radians();
-                let (x, y) = (r * libm::cosf(a), r * libm::sinf(a));
+                let (c, s) = direction(a);
+                let (x, y) = (r * c, r * s);
                 out[0] = Point { x: at.x + x, y: at.y + y };
                 out[1] = Point { x: at.x - x, y: at.y - y };
                 2
@@ -265,5 +282,15 @@ impl Iterator for Play<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn directions() {
+    for d in -720..=720 {
+        let (c, s) = direction((d as f32).to_radians());
+        let r = (d as f64).to_radians();
+        assert!((c as f64 - r.cos()).abs() < 1e-3 && (s as f64 - r.sin()).abs() < 1e-3, "{d}: {c} {s}");
     }
 }

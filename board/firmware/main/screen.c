@@ -111,7 +111,7 @@ static void decode(void *arg) {
             if (shown + bad + passed)
                 ESP_LOGI(TAG, "%.1f pictures/s, %d passed over, %d not decoded; %d%% busy, slowest %d ms, latest %d ms after arrival; %u blocks changed; free: %u",
                          shown * 1e6 / (now - since), passed, bad, (int)(busy * 100 / (now - since)), (int)(slowest / 1000), (int)(late / 1000),
-                         (unsigned)touched, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+                         (unsigned)touched, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
             since = now;
             busy = slowest = late = 0;
             shown = passed = bad = 0;

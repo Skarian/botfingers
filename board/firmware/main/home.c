@@ -58,7 +58,7 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data) {
 
 // Of the three channels that do not overlap, the one where other networks are fewest and weakest.
 static uint8_t quietest(void) {
-    static wifi_ap_record_t r[40];
+    EXT_RAM_BSS_ATTR static wifi_ap_record_t r[40];
     uint16_t n = sizeof r / sizeof *r;
     float busy[3] = {0};
     wifi_scan_config_t scan = {.show_hidden = true};
