@@ -180,6 +180,9 @@ char *devices_list(void) {
     size_t w, h;
     cJSON_AddBoolToObject(j, "unregisteredDeviceConnected", someone && !now);
     cJSON_AddBoolToObject(j, "mirroring", screen_size(&w, &h));
+    if (air_busy())
+        cJSON_AddStringToObject(j, "note", "If the picture is dimmed and nothing you do changes it, the device is probably asking for a permission: such "
+            "a prompt does not show in the picture. Do not touch the screen: ask the user to look at the device and answer it.");
     char *s = cJSON_PrintUnformatted(j);
     cJSON_Delete(j);
     return s;
