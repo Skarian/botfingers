@@ -1,6 +1,7 @@
 //! Everything that makes pixels. A macroblock is built in a small buffer with a border: `S` bytes
 //! per row, the picture's neighbouring pixels in the rows above and the columns to the left.
 
+use crate::pictures::*;
 use crate::vector::{self, Limits, Rows};
 use crate::words::{self, get, put};
 use core::mem::MaybeUninit;
@@ -352,49 +353,47 @@ pub fn intra_whole(b: &mut [u8], p: usize, n: usize, kind: u8, top: bool, left: 
     true
 }
 
-/// A picture stored macroblock by macroblock: for each 16x16 pixels of Y, 8x8 of U and 8x8 of V.
-/// Its memory is slow, and this way a macroblock is one piece of it.
-#[derive(Clone, Copy)]
-pub struct Picture<'a> {
-    pub d: &'a [u8],
-    pub wide: usize,
-    pub high: usize,
-}
-pub const BLOCK: usize = 384;
-/// Where Y, U and V begin in a macroblock.
-pub const PLANE: [usize; 3] = [0, 256, 320];
-
-impl Picture<'_> {
-    /// Copies `w` x `h` pixels, at most 21 each way, from (x, y) of a plane with `N` pixels per macroblock
-    /// to rows `S` apart from `b` on. Returns where they begin: up to three pixels after `b`, because it
-    /// copies whole words. Outside the picture its edge repeats.
+impl Pictures<'_> {
+    /// Copies `w` x `h` pixels, at most 21 each way, from (x, y) of a plane of the last picture, which has
+    /// `N` pixels per macroblock, to rows `S` apart from `b` on. Returns where they begin: up to three
+    /// pixels after `b`, because it copies whole words. Outside the picture its edge repeats.
     /// SAFETY: `b` is on a word boundary and has room for `h` rows of w + 3 pixels, in whole words.
     #[inline(always)]
     unsafe fn area<const N: usize>(&self, plane: usize, x: i32, y: i32, w: usize, h: usize, b: *mut u8) -> *mut u8 {
         let (right, bottom) = ((self.wide * N) as i32, (self.high * N) as i32);
-        let place = |x: usize| x / N * BLOCK + x % N;
-        let mut rows = [0; 21];
-        for (j, r) in rows[..h].iter_mut().enumerate() {
-            let y = (y + j as i32).clamp(0, bottom - 1) as usize;
-            *r = y / N * self.wide * BLOCK + PLANE[plane] + y % N * N;
-        }
-        if x < 0 || x + w as i32 > right {
-            for i in 0..w {
-                let col = place((x + i as i32).clamp(0, right - 1) as usize);
-                for (j, r) in rows[..h].iter().enumerate() {
-                    *b.add(j * S + i) = self.d[r + col];
+        let whole = x >= 0 && x + w as i32 <= right;
+        let odd = if whole { x as usize & 3 } else { 0 };
+        let mut j = 0;
+        // Piece by piece: the rows that are in the same macroblocks, or the edge again and again.
+        while j < h {
+            let at = y + j as i32;
+            let (from, rows, step) = match at {
+                ..0 => (0, at.unsigned_abs() as usize, 0),
+                _ if at >= bottom => (bottom as usize - 1, h, 0),
+                _ => (at as usize, N - at as usize % N, N),
+            };
+            let rows = rows.min(h - j);
+            let (first, from) = (from / N * self.wide, PLANE[plane] + from % N * N);
+            let b = b.add(j * S);
+            if whole {
+                for i in (0..odd + w).step_by(4) {
+                    let x = x as usize - odd + i;
+                    // Rows and columns are inside the picture.
+                    let from = self.last(first + x / N).as_ptr().add(from + x % N);
+                    for j in 0..rows {
+                        *(b.add(j * S + i) as *mut u32) = *(from.add(j * step) as *const u32);
+                    }
+                }
+            } else {
+                for i in 0..w {
+                    let x = (x + i as i32).clamp(0, right - 1) as usize;
+                    let from = &self.last(first + x / N)[from + x % N..];
+                    for j in 0..rows {
+                        *b.add(j * S + i) = from[j * step];
+                    }
                 }
             }
-            return b;
-        }
-        let odd = x as usize & 3;
-        assert!(self.d.len() == self.wide * self.high * BLOCK && self.d.as_ptr() as usize & 3 == 0);
-        for i in (0..odd + w).step_by(4) {
-            let col = place(x as usize - odd + i);
-            for (j, r) in rows[..h].iter().enumerate() {
-                // Rows and columns are inside the picture.
-                *(b.add(j * S + i) as *mut u32) = *(self.d.as_ptr().add(r + col) as *const u32);
-            }
+            j += rows;
         }
         b.add(odd)
     }
@@ -421,7 +420,7 @@ unsafe fn place(from: *const u8, w: usize, h: usize, b: &mut [u8], p: usize) {
 }
 
 /// Copies whole pixels.
-fn copy<const N: usize>(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+fn copy<const N: usize>(from: &Pictures, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
     inside(b, p, w, h);
     assert!(w <= 16 && h <= 16);
     // SAFETY: just checked, and blocks of four pixels or more begin on a word boundary.
@@ -445,7 +444,7 @@ fn copy<const N: usize>(from: Picture, plane: usize, x: i32, y: i32, w: usize, h
 }
 
 /// Moves a block of luma: (x, y) in quarter pixels of the picture.
-pub fn move_luma(from: Picture, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+pub fn move_luma(from: &Pictures, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
     let (fx, fy, x, y) = (x & 3, y & 3, x >> 2, y >> 2);
     if fx == 0 && fy == 0 {
         return copy::<16>(from, 0, x, y, w, h, b, p);
@@ -493,7 +492,7 @@ pub fn move_luma(from: Picture, x: i32, y: i32, w: usize, h: usize, b: &mut [u8]
 }
 
 /// Moves a block of chroma: (x, y) in eighths of a pixel; `plane` is 1 for U, 2 for V.
-pub fn move_chroma(from: Picture, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
+pub fn move_chroma(from: &Pictures, plane: usize, x: i32, y: i32, w: usize, h: usize, b: &mut [u8], p: usize) {
     let (fx, fy, x, y) = (x & 7, y & 7, x >> 3, y >> 3);
     if fx == 0 && fy == 0 {
         return copy::<8>(from, plane, x, y, w, h, b, p);
@@ -521,46 +520,54 @@ static TC0: [[u8; 3]; 52] = [
     [4,6,9],[5,7,10],[6,8,11],[6,8,13],[7,10,14],[8,11,16],[9,12,18],[10,13,20],[11,15,23],[13,17,25],
 ];
 
-/// How strongly an edge is smoothed at a given quality.
+/// How strongly an edge is smoothed at a given quality. All as four equal bytes, for `limits`.
 #[derive(Clone, Copy)]
 pub struct Edge {
-    alpha: i32,
-    beta: i32,
-    tc0: [u8; 3],
+    beta: u32,
+    alpha: [u32; 2],
+    /// By strength: whether not to smooth, and how much a pixel may change (see Limits).
+    off: [u32; 5],
+    most: [u32; 5],
+    minus: [u32; 5],
 }
 impl Edge {
-    pub fn new(qp: i32, a: i32, b: i32) -> Self {
+    /// None if there is nothing to smooth. `extra`: 1 for colour, 0 for luma.
+    pub fn new(qp: i32, a: i32, b: i32, extra: u8) -> Option<Self> {
         let i = (qp + a).clamp(0, 51) as usize;
-        Edge { alpha: ALPHA[i] as i32, beta: BETA[(qp + b).clamp(0, 51) as usize] as i32, tc0: TC0[i] }
-    }
-    pub fn off(&self) -> bool {
-        self.alpha == 0 || self.beta == 0
+        let (alpha, beta) = (ALPHA[i], BETA[(qp + b).clamp(0, 51) as usize]);
+        if alpha == 0 || beta == 0 {
+            return None;
+        }
+        let four = |v: u8| v as u32 * 0x0101_0101;
+        let t = &TC0[i];
+        let most = [0, t[0] + extra, t[1] + extra, t[2] + extra, (alpha >> 2) + 1];
+        Some(Edge {
+            beta: four(beta - 1),
+            alpha: [four((alpha - 1) >> 1), four(alpha >> 1)],
+            off: [!0, 0, 0, 0, 0],
+            most: most.map(four),
+            minus: most.map(|v| four(v.wrapping_neg())),
+        })
     }
 }
-
-/// The limits for the sixteen places along an edge: all of luma, or half for each colour. `bs` has a
-/// strength for each quarter of the edge; 4 is for whole edges only.
-pub fn limits(e: [&Edge; 2], bs: [u8; 4], luma: bool) -> Limits {
-    let mut l = Limits { beta: [0; 4], alpha: [[0; 4]; 2], off: [!0; 4], most: [0; 4], minus: [0; 4] };
-    for i in 0..4 {
-        let e = e[i / 2];
-        let (a, b) = if luma { (bs[i], bs[i]) } else { (bs[i % 2 * 2], bs[i % 2 * 2 + 1]) };
-        if e.off() {
-            continue;
-        }
-        // Two places each for a and b
-        let four = |f: &dyn Fn(u8) -> i32| (f(a) as u32 & 255 | (f(b) as u32 & 255) << 16) * 0x101;
-        let most = |bs: u8| match bs {
-            0 => 0,
-            4 => (e.alpha >> 2) + 1,
-            _ => e.tc0[bs as usize - 1] as i32 + !luma as i32,
-        };
-        l.beta[i] = four(&|_| e.beta - 1);
-        l.alpha[0][i] = four(&|_| (e.alpha - 1) >> 1);
-        l.alpha[1][i] = four(&|_| e.alpha >> 1);
-        l.off[i] = four(&|bs| if bs == 0 { 255 } else { 0 });
-        l.most[i] = four(&most);
-        l.minus[i] = four(&|bs| -most(bs));
+/// The limits for the sixteen places along an edge of luma. `bs` has a strength for each quarter of it;
+/// 4 is for whole edges only.
+pub fn limits(e: &Edge, bs: [u8; 4]) -> Limits {
+    let bs = bs.map(|v| v.min(4) as usize);
+    Limits { beta: [e.beta; 4], alpha: e.alpha.map(|a| [a; 4]), off: bs.map(|b| e.off[b]), most: bs.map(|b| e.most[b]), minus: bs.map(|b| e.minus[b]) }
+}
+/// The same for colour, U first: eight places each.
+pub fn limits_colour(e: &[Option<Edge>; 2], bs: [u8; 4]) -> Limits {
+    const NONE: Edge = Edge { beta: 0, alpha: [0; 2], off: [!0; 5], most: [0; 5], minus: [0; 5] };
+    let [u, v] = [e[0].as_ref().unwrap_or(&NONE), e[1].as_ref().unwrap_or(&NONE)];
+    let [a, b, c, d] = bs.map(|v| v.min(4) as usize);
+    let half = |t: &[u32; 5], a: usize, b: usize| t[a] & 0xffff | t[b] & 0xffff_0000;
+    let all = |u: &[u32; 5], v: &[u32; 5]| [half(u, a, b), half(u, c, d), half(v, a, b), half(v, c, d)];
+    Limits {
+        beta: [u.beta, u.beta, v.beta, v.beta],
+        alpha: [0, 1].map(|i| [u.alpha[i], u.alpha[i], v.alpha[i], v.alpha[i]]),
+        off: all(&u.off, &v.off),
+        most: all(&u.most, &v.most),
+        minus: all(&u.minus, &v.minus),
     }
-    l
 }

@@ -91,11 +91,11 @@ pub unsafe extern "C" fn dec_size(width: *mut usize, height: *mut usize) -> bool
 #[no_mangle]
 pub unsafe extern "C" fn dec_jpeg(quality: i32, out: *mut u8, len: usize) -> usize {
     let dec = (*addr_of_mut!(DECODER)).as_ref().unwrap();
-    let ((p, s), Size { width, height }) = (dec.picture(), dec.visible());
+    let (p, Size { width, height }) = (dec.picture(), dec.visible());
     if width == 0 {
         return 0;
     }
-    jpeg::encode(p, s.width / 16, jpeg::Area { x: 0, y: 0, width, height }, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
+    jpeg::encode(&|at| p.block(at), p.wide, jpeg::Area { x: 0, y: 0, width, height }, quality, core::slice::from_raw_parts_mut(out, len), |a, b| Crew.both(a, b)).unwrap_or(0)
 }
 
 mod touch;

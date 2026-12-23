@@ -147,10 +147,10 @@ struct Encoder<'a> {
 }
 impl<'a> Encoder<'a> {
     /// Encodes the macroblocks in these rows and columns, up to a whole byte. The length, or None if it does not fit.
-    fn rows(d: &'a mut [u8], divisors: &'a [[i32; 64]; 2], picture: &[u8], wide: usize, y: Range<usize>, x: Range<usize>) -> Option<usize> {
+    fn rows(d: &'a mut [u8], divisors: &'a [[i32; 64]; 2], picture: Picture, wide: usize, y: Range<usize>, x: Range<usize>) -> Option<usize> {
         let mut e = Encoder { out: Out { d, len: 0, hold: 0, have: 0 }, divisors, before: [0; 3] };
         for (y, x) in y.flat_map(|y| x.clone().map(move |x| (y, x))) {
-            let block = picture.get((y * wide + x) * 384..)?.get(..384)?;
+            let block = picture(y * wide + x);
             // To fast memory first, and to the range of values a JPEG has: 0 to 255.
             let mut b = [0u8; 384];
             for (i, (b, &v)) in b.iter_mut().zip(block).enumerate() {
@@ -228,11 +228,16 @@ impl<'a> Encoder<'a> {
 /// Something to do, for another thread as well.
 pub type Work<'a> = &'a mut (dyn FnMut() + Send);
 
+/// Gives a macroblock of the picture, counted from the top left.
+pub type Picture<'a> = &'a (dyn Fn(usize) -> &'a [u8; 384] + Sync);
+
 /// Encodes `area` of a picture that is `wide` macroblocks wide, at a quality from 1 to 100. The colours
 /// are those of video: Y from 16 to 235. `both` must do two things, best at the same time: they are the
 /// upper and the lower half, which a restart marker keeps independent of each other.
 /// Returns the length, or None if `out` is too small: each half needs to fit into one half of it.
-pub fn encode(picture: &[u8], wide: usize, area: Area, quality: i32, out: &mut [u8], both: impl FnOnce(Work, Work)) -> Option<usize> {
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".cold")]
+pub fn encode(picture: Picture, wide: usize, area: Area, quality: i32, out: &mut [u8], both: impl FnOnce(Work, Work)) -> Option<usize> {
     let scale = if quality < 50 { 5000 / quality.max(1) } else { 200 - 2 * quality.min(100) };
     let quant = QUANT.each_ref().map(|t| t.map(|q| ((q as i32 * scale + 50) / 100).clamp(1, 255) as u8));
     let divisors = [divisors(&quant[0]), divisors(&quant[1])];

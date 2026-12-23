@@ -1,11 +1,8 @@
 //! An H.264 decoder for mirrored screens: progressive, each picture built on the last one, no B slices.
 //! That is what a Galaxy S23+ and Windows (Miracast) and an iPad (AirPlay) send. Anything else is refused.
 //!
-//! A screen mostly stands still, so a macroblock that does not change must cost nothing. There are
-//! two pictures: the last one and the one being made, which still holds the picture before the last.
-//! `stale` marks where those two differ. An unchanged macroblock that is not stale is already right.
-//!
-//! Two processors share the work, see line.rs.
+//! What does not change from picture to picture costs next to nothing, see pictures.rs. Two processors
+//! share the work, see line.rs.
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(target_arch = "xtensa", feature(asm_experimental_arch))]
 
@@ -14,16 +11,16 @@ mod cavlc;
 mod dense;
 mod line;
 mod painter;
+mod pictures;
 mod pixels;
 mod reader;
 mod vector;
 mod words;
 
 use bits::Bits;
-use core::sync::atomic::AtomicU8;
-use line::{Line, Stale};
+use line::Line;
 use painter::{Canvas, Painter};
-use pixels::Picture;
+use pictures::{Pictures, Places};
 use reader::{Notes, Reader, Slice};
 
 /// The widest and largest picture, in macroblocks of 16x16 pixels.
@@ -31,22 +28,19 @@ pub const MAX_WIDE: usize = 120;
 pub const MAX_BLOCKS: usize = 8160;
 
 pub use line::Team;
+pub use pictures::Shown;
 
 /// The decoder's working memory, about 25 KB: it belongs in the fastest memory.
 pub struct WorkMemory {
     notes: Notes,
     canvas: Canvas,
     line: Line,
-    stale: Stale,
     states: dense::States,
+    places: Places,
 }
 impl WorkMemory {
     pub const fn new() -> Self {
-        WorkMemory { notes: Notes::new(), canvas: Canvas::new(), line: Line::new(), states: [0; dense::COUNT], stale: Stale([const { AtomicU8::new(1) }; MAX_BLOCKS]) }
-    }
-    fn reset(&mut self) {
-        self.stale.0.iter_mut().for_each(|s| *s.get_mut() = 1);
-        self.canvas.reset();
+        WorkMemory { notes: Notes::new(), canvas: Canvas::new(), line: Line::new(), states: [0; dense::COUNT], places: Places([0; MAX_BLOCKS]) }
     }
 }
 impl Default for WorkMemory {
@@ -93,15 +87,17 @@ struct Pps {
 }
 
 pub struct Decoder<'a> {
-    pics: [&'a mut [u8]; 2],
-    f: &'a mut WorkMemory,
+    pics: Pictures<'a>,
+    notes: &'a mut Notes,
+    canvas: &'a mut Canvas,
+    line: &'a mut Line,
+    states: &'a mut dense::States,
     team: &'a dyn Team,
-    last: usize, // the picture to build on
-    shown: usize,
+    changed: usize,
     sps: Option<Sps>,
     pps: Option<Pps>,
     size: Size,
-    ready: bool, // `last` is good to build on
+    ready: bool, // the last picture is good to build on
     /// What the stream calls the last picture: its long-term number, or none for an ordinary one.
     long: Option<u32>,
     alone: bool, // no older picture is kept beside the last one
@@ -142,14 +138,17 @@ impl<'a> Decoder<'a> {
 
     /// The pictures must begin on a word boundary; on a cache line is best.
     pub fn new(first: &'a mut [u8], second: &'a mut [u8], fast: &'a mut WorkMemory, team: &'a dyn Team) -> Self {
-        assert!(first.as_ptr() as usize & 3 == 0 && second.as_ptr() as usize & 3 == 0);
-        fast.reset();
+        let WorkMemory { notes, canvas, line, states, places } = fast;
+        places.0.fill(0);
+        canvas.reset();
         Decoder {
-            pics: [first, second],
-            f: fast,
+            pics: Pictures { mem: [first, second], places, wide: 0, high: 0 },
+            notes,
+            canvas,
+            line,
+            states,
             team,
-            last: 0,
-            shown: 0,
+            changed: 0,
             sps: None,
             pps: None,
             size: Size::default(),
@@ -163,11 +162,9 @@ impl<'a> Decoder<'a> {
         }
     }
 
-    /// The last finished picture, macroblock by macroblock from the top left: 16 rows of 16 pixels Y, then
-    /// 8 rows of 8 pixels U, then the same of V. Its size is a multiple of 16.
-    pub fn picture(&self) -> (&[u8], Size) {
-        let s = self.sps.unwrap_or_default();
-        (&self.pics[self.shown][..s.wide * s.high * 384], Size { width: s.wide * 16, height: s.high * 16 })
+    /// The last finished picture.
+    pub fn picture(&self) -> Shown<'a, '_> {
+        Shown { p: &self.pics, wide: self.pics.wide, high: self.pics.high }
     }
     /// The part of the picture meant to be seen, from its top left corner.
     pub fn visible(&self) -> Size {
@@ -175,8 +172,7 @@ impl<'a> Decoder<'a> {
     }
     /// How many macroblocks of the last picture differ from the one before.
     pub fn changed(&self) -> usize {
-        let s = self.sps.unwrap_or_default();
-        (0..s.wide * s.high).filter(|&i| self.f.stale.get(i)).count()
+        self.changed
     }
 
     /// Decodes one NAL unit. True when it completes a picture.
@@ -205,7 +201,8 @@ impl<'a> Decoder<'a> {
     fn give_up(&mut self) {
         self.ready = false;
         self.next = 0;
-        self.f.reset();
+        self.pics.drop();
+        self.canvas.reset();
     }
 
     #[inline(never)]
@@ -252,7 +249,7 @@ impl<'a> Decoder<'a> {
             return Err(Damaged);
         }
         let blocks = s.wide.saturating_mul(s.high);
-        if s.wide > MAX_WIDE || blocks > MAX_BLOCKS || self.pics.iter().any(|p| p.len() < blocks * 384) {
+        if s.wide > MAX_WIDE || blocks > MAX_BLOCKS || self.pics.mem.iter().any(|p| p.len() < blocks * 384) {
             return Err(Unsupported("picture too large"));
         }
         if cut[0] != 0 || cut[2] != 0 || cut[1] >= s.wide * 16 || cut[3] >= s.high * 16 {
@@ -260,6 +257,7 @@ impl<'a> Decoder<'a> {
         }
         if self.sps.is_none_or(|o| (o.wide, o.high) != (s.wide, s.high)) {
             self.give_up();
+            (self.pics.wide, self.pics.high) = (s.wide, s.high);
         }
         self.size = Size { width: s.wide * 16 - cut[1], height: s.high * 16 - cut[3] };
         self.sps = Some(s);
@@ -331,7 +329,8 @@ impl<'a> Decoder<'a> {
             self.slice_no = 0;
             self.frame_num = frame_num;
             self.is_reference = is_reference;
-            self.f.notes.new_picture();
+            self.notes.new_picture();
+            self.pics.drop();
         } else if first != self.next {
             return Err(NeedKey); // a slice is missing
         }
@@ -404,22 +403,16 @@ impl<'a> Decoder<'a> {
             return Err(Damaged);
         }
 
-        let (one, two) = self.pics.split_at_mut(1);
-        let (from, to) = if self.last == 0 { (&*one[0], &mut *two[0]) } else { (&*two[0], &mut *one[0]) };
         let total = sps.wide * sps.high;
-        let from = Picture { d: &from[..total * 384], wide: sps.wide, high: sps.high };
-        let WorkMemory { notes, canvas, line, stale, states } = &mut *self.f;
-        let (writer, mut jobs) = line.open();
-        let to = &mut to[..total * 384];
-        // SAFETY: `to` is as large as `from`, and outlives both.
-        let mut reader = Some(unsafe { Reader::new(notes, stale, from.d, to.as_mut_ptr(), writer, sps.wide, first, s, self.slice_no) });
-        let mut painter = Painter::new(canvas, stale, from, to, s);
+        let (writer, mut jobs) = self.line.open();
+        let mut reader = Some(Reader::new(self.notes, writer, sps.wide, first, s, self.slice_no));
+        let mut painter = Painter::new(self.canvas, &mut self.pics, s);
         let (mut end, mut good) = (None, true);
         self.team.both(
             // Dropping the reader tells the painter that no more is coming.
             &mut || {
                 end = reader.take().and_then(|mut r| match pps.dense {
-                    true => r.dense_slice(&mut dense::Dense::new(b, states, table, s.qp), total),
+                    true => r.dense_slice(&mut dense::Dense::new(b, self.states, table, s.qp), total),
                     false => r.slice(b, total),
                 })
             },
@@ -432,9 +425,9 @@ impl<'a> Decoder<'a> {
         }
         self.next = 0;
         self.ready = true;
-        self.shown = 1 - self.last;
+        self.changed = self.pics.new_blocks();
         if is_reference {
-            self.last = self.shown;
+            self.pics.keep();
             self.long = long;
             self.alone = key || !sps.many;
         }

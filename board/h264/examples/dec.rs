@@ -3,13 +3,12 @@
 use std::io::Write;
 
 /// Puts a picture's planes one after the other.
-fn planes(d: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(d.len());
+fn planes(p: h264::Shown) -> Vec<u8> {
+    let mut out = Vec::new();
     for (start, n) in [(0, 16), (256, 8), (320, 8)] {
-        for y in 0..h * n / 16 {
-            for x in 0..w / 16 {
-                let at = (y / n * (w / 16) + x) * 384 + start + y % n * n;
-                out.extend_from_slice(&d[at..at + n]);
+        for y in 0..p.high * n {
+            for x in 0..p.wide {
+                out.extend_from_slice(&p.block(y / n * p.wide + x)[start + y % n * n..][..n]);
             }
         }
     }
@@ -42,15 +41,14 @@ fn main() {
             Ok(true) => {
                 n += 1;
                 if let Some(o) = &mut out {
-                    let (d, s) = dec.picture();
-                    o.write_all(&planes(d, s.width, s.height)).unwrap();
+                    o.write_all(&planes(dec.picture())).unwrap();
                 }
             }
             Ok(false) => {}
             Err(e) => {
                 bad += 1;
                 if let Some(o) = &mut out {
-                    o.write_all(&vec![0; dec.picture().0.len()]).unwrap();
+                    o.write_all(&vec![0; dec.picture().wide * dec.picture().high * 384]).unwrap();
                 }
                 if bad < 5 {
                     println!("after picture {n}: {e:?}");

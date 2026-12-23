@@ -10,6 +10,7 @@
 pub struct Rows<const N: usize>(pub [u8; N]);
 
 /// What decides how the sixteen places along an edge are smoothed, a byte for each.
+#[derive(Clone, Copy)]
 #[repr(C, align(16))]
 pub struct Limits {
     pub beta: [u32; 4],       // the most two neighbours may differ, on one side of the edge
@@ -19,6 +20,9 @@ pub struct Limits {
     /// change three pixels on each side.
     pub most: [u32; 4],
     pub minus: [u32; 4], // the same below zero
+}
+impl Limits {
+    pub const NONE: Limits = Limits { beta: [0; 4], alpha: [[0; 4]; 2], off: [!0; 4], most: [0; 4], minus: [0; 4] };
 }
 
 #[cfg(target_arch = "xtensa")]

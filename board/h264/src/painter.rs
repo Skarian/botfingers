@@ -1,10 +1,11 @@
 //! Makes the pixels of one slice's macroblocks, as the reader has noted.
 
 use crate::line::*;
+use crate::pictures::*;
 use crate::pixels::*;
 use crate::reader::{chroma_qp, Slice, BLOCK_X, BLOCK_Y};
-use crate::vector::{self, Rows};
-use crate::{words, MAX_BLOCKS, MAX_WIDE};
+use crate::vector::{self, Limits, Rows};
+use crate::{words, MAX_WIDE};
 
 /// The last pixels of a macroblock before smoothing: its bottom row or right column.
 #[derive(Clone, Copy)]
@@ -14,6 +15,43 @@ struct Rim {
     c: [[u8; 8]; 2],
 }
 const RIM: Rim = Rim { y: [0; 16], c: [[0; 8]; 2] };
+
+/// Limits that may fit the next edge too: neighbours mostly have the same quality and strengths.
+#[derive(Clone, Copy)]
+struct Kept {
+    qp: [u8; 2], // on both sides
+    bs: [u8; 4], // 255: nothing is kept
+    edges: [Option<Edge>; 2],
+    l: Limits,
+}
+impl Kept {
+    const NONE: Kept = Kept { qp: [0; 2], bs: [255; 4], edges: [None; 2], l: Limits::NONE };
+
+    /// The limits for an edge, None if there is nothing to smooth. `offsets` has the two of colour.
+    #[inline(always)]
+    fn get(&mut self, s: &Slice, qp: [u8; 2], bs: [u8; 4], offsets: Option<[i32; 2]>) -> Option<&Limits> {
+        if self.qp != qp || self.bs == [255; 4] {
+            let new = |a: i32, b: i32| Edge::new((a + b + 1) >> 1, s.alpha, s.beta, offsets.is_some() as u8);
+            let [a, b] = qp.map(|q| q as i32);
+            self.edges = match offsets {
+                None => [new(a, b), None],
+                Some(o) => o.map(|o| new(chroma_qp(a, o), chroma_qp(b, o))),
+            };
+            (self.qp, self.bs) = (qp, [255; 4]);
+        }
+        if self.edges[0].is_none() && self.edges[1].is_none() {
+            return None;
+        }
+        if self.bs != bs {
+            self.bs = bs;
+            self.l = match (&self.edges, offsets) {
+                ([Some(e), _], None) => limits(e, bs),
+                (e, _) => limits_colour(e, bs),
+            };
+        }
+        Some(&self.l)
+    }
+}
 
 /// The painter's working memory. The rims are those of the last macroblocks that were not still.
 #[repr(C, align(16))]
@@ -28,6 +66,7 @@ pub struct Canvas {
     /// The macroblock on its side, with the last pixels of its left neighbour, to smooth its upright edges.
     y_turned: Rows<{ 16 * 32 }>,
     c_turned: Rows<{ 16 * 16 }>,
+    limits: [Kept; 4],
     block4: [i32; 16],
     block8: [i32; 64],
 }
@@ -42,6 +81,7 @@ impl Canvas {
             c: Rows([0; S * 10]),
             y_turned: Rows([0; 16 * 32]),
             c_turned: Rows([0; 16 * 16]),
+            limits: [Kept::NONE; 4],
             block4: [0; 16],
             block8: [0; 64],
         }
@@ -56,11 +96,9 @@ impl Canvas {
 const Y0: usize = 4 * S + 16;
 const C0: [usize; 2] = [2 * S + 8, 2 * S + 24];
 
-pub struct Painter<'a> {
+pub struct Painter<'a, 'b> {
     f: &'a mut Canvas,
-    stale: &'a Stale,
-    from: Picture<'a>,
-    to: &'a mut [u8],
+    p: &'a mut Pictures<'b>,
     wide: usize,
     s: Slice,
     x: usize,
@@ -68,13 +106,13 @@ pub struct Painter<'a> {
     at: usize,
 }
 
-impl<'a> Painter<'a> {
-    pub fn new(f: &'a mut Canvas, stale: &'a Stale, from: Picture<'a>, to: &'a mut [u8], s: Slice) -> Self {
-        let wide = from.wide;
-        // Everything that reads and writes whole macroblocks without checks relies on this.
-        assert!(from.d.len() == wide * from.high * BLOCK && to.len() == from.d.len() && wide * from.high <= MAX_BLOCKS);
+impl<'a, 'b> Painter<'a, 'b> {
+    pub fn new(f: &'a mut Canvas, p: &'a mut Pictures<'b>, s: Slice) -> Self {
+        let wide = p.wide;
+        p.check(); // everything that reads and writes without checks relies on this
         f.corner_at = usize::MAX;
-        Painter { f, stale, from, to, wide, s, x: 0, y: 0, at: 0 }
+        f.limits = [Kept::NONE; 4]; // for another slice they may differ
+        Painter { f, p, wide, s, x: 0, y: 0, at: 0 }
     }
 
     /// Makes one macroblock. None if the data makes no sense.
@@ -122,50 +160,49 @@ impl<'a> Painter<'a> {
         let mv = h.mv.0[y * 4 + x];
         let px = ((self.x * 16 + x * 4) * 4) as i32 + mv[0] as i32;
         let py = ((self.y * 16 + y * 4) * 4) as i32 + mv[1] as i32;
-        move_luma(self.from, px, py, w * 4, tall * 4, &mut self.f.y.0, Y0 + y * 4 * S + x * 4);
+        move_luma(self.p, px, py, w * 4, tall * 4, &mut self.f.y.0, Y0 + y * 4 * S + x * 4);
         for i in 0..2 {
-            move_chroma(self.from, 1 + i, px, py, w * 2, tall * 2, &mut self.f.c.0, C0[i] + y * 2 * S + x * 2);
+            move_chroma(self.p, 1 + i, px, py, w * 2, tall * 2, &mut self.f.c.0, C0[i] + y * 2 * S + x * 2);
         }
     }
 
-    /// The reader has already put the last picture's pixels there.
     fn still(&mut self, h: &Head) {
-        let at = self.at * BLOCK;
+        let from = self.p.last(self.at);
         for y in 0..16 {
-            unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S, self.to, at + y * 16) };
+            unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S, from, y * 16) };
         }
         for y in 0..8 {
-            unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S, self.to, at + PLANE[1] + y * 8) };
-            unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S, self.to, at + PLANE[2] + y * 8) };
+            unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S, from, PLANE[1] + y * 8) };
+            unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S, from, PLANE[2] + y * 8) };
         }
         self.smooth(h);
         self.store();
     }
 
     fn store(&mut self) {
-        let at = self.at * BLOCK;
         let rows = (0..16)
             .map(|y| (y * 16, true, Y0 + y * S))
             .chain((0..16).map(|y| (PLANE[1] + y * 8, false, C0[y / 8] + y % 8 * S)));
         // A key frame repeats what has not changed, such as the black beside a phone's screen.
-        let same = !self.s.p
-            && rows.clone().all(|(o, luma, p)| {
+        if !self.s.p {
+            let last = self.p.last(self.at);
+            let same = |(o, luma, p): (usize, bool, usize)| {
                 let (d, n) = if luma { (&self.f.y.0[..], 16) } else { (&self.f.c.0[..], 8) };
-                // SAFETY: a macroblock is inside the picture (see new), the rest inside Fast.
-                (0..n).step_by(4).all(|x| unsafe { words::word(self.from.d, at + o + x) == words::word(d, p + x) })
-            });
-        let had = !self.stale.get(self.at);
-        self.stale.set(self.at, !same);
-        if same && had {
-            return;
+                // SAFETY: the rows are inside both.
+                (0..n).step_by(4).all(|x| unsafe { words::word(last, o + x) == words::word(d, p + x) })
+            };
+            if rows.clone().all(same) {
+                return;
+            }
         }
+        let to = self.p.renew(self.at);
         for (o, luma, p) in rows {
             // SAFETY: as above.
             unsafe {
                 if luma {
-                    words::copy::<4>(self.to, at + o, &self.f.y.0, p);
+                    words::copy::<4>(to, o, &self.f.y.0, p);
                 } else {
-                    words::copy::<2>(self.to, at + o, &self.f.c.0, p);
+                    words::copy::<2>(to, o, &self.f.c.0, p);
                 }
             }
         }
@@ -191,47 +228,39 @@ impl<'a> Painter<'a> {
 
     /// Smooths the macroblock in the small buffer, and the last pixels of its neighbours with it.
     fn smooth(&mut self, h: &Head) {
-        let (at, e) = (self.at * BLOCK, &h.edges);
+        let (at, e) = (self.at, &h.edges);
         if e.strength[0][0] != [0; 4] {
-            let n = at - BLOCK;
-            for y in 0..16 {
-                unsafe { words::copy::<1>(&mut self.f.y.0, Y0 + y * S - 4, self.to, n + y * 16 + 12) };
-            }
+            let n = self.p.current(at - 1);
             for y in 0..8 {
-                unsafe { words::copy::<1>(&mut self.f.c.0, C0[0] + y * S - 4, self.to, n + PLANE[1] + y * 8 + 4) };
-                unsafe { words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, self.to, n + PLANE[2] + y * 8 + 4) };
+                unsafe { words::copy::<1>(&mut self.f.c.0, C0[0] + y * S - 4, n, PLANE[1] + y * 8 + 4) };
+                unsafe { words::copy::<1>(&mut self.f.c.0, C0[1] + y * S - 4, n, PLANE[2] + y * 8 + 4) };
             }
         }
         if self.smooth_way::<true>(h, &e.strength[0], e.qp[0]) {
-            let n = at - BLOCK;
-            self.stale.set(self.at - 1, true);
-            for y in 0..16 {
-                unsafe { words::copy::<1>(self.to, n + y * 16 + 12, &self.f.y.0, Y0 + y * S - 4) };
-            }
+            let n = self.p.change(at - 1);
             for y in 0..8 {
-                unsafe { words::copy::<1>(self.to, n + PLANE[1] + y * 8 + 4, &self.f.c.0, C0[0] + y * S - 4) };
-                unsafe { words::copy::<1>(self.to, n + PLANE[2] + y * 8 + 4, &self.f.c.0, C0[1] + y * S - 4) };
+                unsafe { words::copy::<1>(n, PLANE[1] + y * 8 + 4, &self.f.c.0, C0[0] + y * S - 4) };
+                unsafe { words::copy::<1>(n, PLANE[2] + y * 8 + 4, &self.f.c.0, C0[1] + y * S - 4) };
             }
         }
         if e.strength[1][0] != [0; 4] {
-            let n = at - self.wide * BLOCK;
+            let n = self.p.current(at - self.wide);
             for y in 0..4 {
-                unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S - 4 * S, self.to, n + (12 + y) * 16) };
+                unsafe { words::copy::<4>(&mut self.f.y.0, Y0 + y * S - 4 * S, n, (12 + y) * 16) };
             }
             for y in 0..2 {
-                unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S - 2 * S, self.to, n + PLANE[1] + (6 + y) * 8) };
-                unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, self.to, n + PLANE[2] + (6 + y) * 8) };
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[0] + y * S - 2 * S, n, PLANE[1] + (6 + y) * 8) };
+                unsafe { words::copy::<2>(&mut self.f.c.0, C0[1] + y * S - 2 * S, n, PLANE[2] + (6 + y) * 8) };
             }
         }
         if self.smooth_way::<false>(h, &e.strength[1], e.qp[1]) {
-            let n = at - self.wide * BLOCK;
-            self.stale.set(self.at - self.wide, true);
+            let n = self.p.change(at - self.wide);
             for y in 0..4 {
-                unsafe { words::copy::<4>(self.to, n + (12 + y) * 16, &self.f.y.0, Y0 + y * S - 4 * S) };
+                unsafe { words::copy::<4>(n, (12 + y) * 16, &self.f.y.0, Y0 + y * S - 4 * S) };
             }
             for y in 0..2 {
-                unsafe { words::copy::<2>(self.to, n + PLANE[1] + (6 + y) * 8, &self.f.c.0, C0[0] + y * S - 2 * S) };
-                unsafe { words::copy::<2>(self.to, n + PLANE[2] + (6 + y) * 8, &self.f.c.0, C0[1] + y * S - 2 * S) };
+                unsafe { words::copy::<2>(n, PLANE[1] + (6 + y) * 8, &self.f.c.0, C0[0] + y * S - 2 * S) };
+                unsafe { words::copy::<2>(n, PLANE[2] + (6 + y) * 8, &self.f.c.0, C0[1] + y * S - 2 * S) };
             }
         }
     }
@@ -240,58 +269,56 @@ impl<'a> Painter<'a> {
         if *strength == [[0; 4]; 4] {
             return false;
         }
-        let (mut touched, mine) = (false, h.qp as i32);
-        let new = |a: i32, b: i32| Edge::new((a + b + 1) >> 1, self.s.alpha, self.s.beta);
+        let mut touched = false;
         let f = &mut *self.f;
         let colours = strength[0] != [0; 4] || strength[2] != [0; 4];
-        let (y, c) = (f.y.0.as_mut_ptr(), f.c.0.as_mut_ptr());
+        let (yb, c) = (f.y.0.as_mut_ptr(), f.c.0.as_mut_ptr());
         let (yt, ct) = (f.y_turned.0.as_mut_ptr(), f.c_turned.0.as_mut_ptr());
-        // SAFETY: all rows are inside these four; turned, the macroblock begins at row 16 or 8.
+        // The left neighbour's luma is turned from where it is in the picture, and back. The others are around the macroblock.
+        let left = (UPRIGHT && strength[0] != [0; 4]).then(|| self.p.current(self.at - 1)[..256].as_ptr() as *mut u8);
+        // SAFETY: all rows are inside these; turned, the macroblock begins at row 16 or 8.
         unsafe {
-            let turn = |back: bool| {
-                let both = |a: *mut u8, b: *mut u8, t: *mut u8| {
-                    if back {
-                        vector::turn(t, t.add(8 * 16), 16, a, b, S);
-                    } else {
-                        vector::turn(a, b, S, t, t.add(8 * 16), 16);
-                    }
-                };
-                both(y.add(Y0), y.add(Y0 + 8 * S), yt.add(16 * 16));
-                if strength[0] != [0; 4] {
-                    both(y.add(Y0 - 16), y.add(Y0 - 16 + 8 * S), yt);
+            let there = |a: *mut u8, b: *mut u8, step, t: *mut u8| vector::turn(a, b, step, t, t.add(8 * 16), 16);
+            let back = |a: *mut u8, b: *mut u8, step, t: *mut u8| vector::turn(t, t.add(8 * 16), 16, a, b, step);
+            if UPRIGHT {
+                there(yb.add(Y0), yb.add(Y0 + 8 * S), S, yt.add(16 * 16));
+                if let Some(l) = left {
+                    there(l, l.add(8 * 16), 16, yt);
                 }
                 if colours {
-                    both(c.add(C0[0] - 8), c.add(C0[1] - 8), ct);
+                    there(c.add(C0[0] - 8), c.add(C0[1] - 8), S, ct);
                 }
-            };
-            if UPRIGHT {
-                turn(false);
             }
             let (y, u, v, step) =
-                if UPRIGHT { (yt.add(16 * 16), ct.add(8 * 16), ct.add(8 * 16 + 8), 16) } else { (y.add(Y0), c.add(C0[0]), c.add(C0[1]), S) };
+                if UPRIGHT { (yt.add(16 * 16), ct.add(8 * 16), ct.add(8 * 16 + 8), 16) } else { (yb.add(Y0), c.add(C0[0]), c.add(C0[1]), S) };
             for (edge, &bs) in strength.iter().enumerate() {
                 if bs == [0; 4] {
                     continue;
                 }
-                let qp = if edge == 0 { next_qp } else { mine };
-                let strong = bs[0] == 4;
+                let (outer, strong) = (edge == 0, bs[0] == 4);
+                let qp = [h.qp, if outer { next_qp as u8 } else { h.qp }];
+                let [luma_in, luma_out, colour_in, colour_out] = &mut f.limits;
                 // 8x8 blocks have no luma edge in their middle; chroma has only every other edge.
                 if edge & 1 == 0 || !h.eights {
-                    let e = new(mine, qp);
-                    if !e.off() {
-                        touched |= vector::edge(y.add(edge * 4 * step), step, &limits([&e; 2], bs, true), strong) && edge == 0;
+                    if let Some(l) = if outer { luma_out } else { luma_in }.get(&self.s, qp, bs, None) {
+                        touched |= vector::edge(y.add(edge * 4 * step), step, l, strong) && outer;
                     }
                 }
                 if edge & 1 == 0 {
-                    let e = self.s.chroma_qp.map(|offset| new(chroma_qp(mine, offset), chroma_qp(qp, offset)));
-                    if !(e[0].off() && e[1].off()) {
-                        let at = edge * 2 * step;
-                        touched |= vector::edge_colour(u.add(at), v.add(at), step, &limits([&e[0], &e[1]], bs, false), strong) && edge == 0;
+                    if let Some(l) = if outer { colour_out } else { colour_in }.get(&self.s, qp, bs, Some(self.s.chroma_qp)) {
+                        touched |= vector::edge_colour(u.add(edge * 2 * step), v.add(edge * 2 * step), step, l, strong) && outer;
                     }
                 }
             }
             if UPRIGHT {
-                turn(true);
+                back(yb.add(Y0), yb.add(Y0 + 8 * S), S, yt.add(16 * 16));
+                if left.is_some() && touched {
+                    let l = self.p.change(self.at - 1).as_mut_ptr();
+                    back(l, l.add(8 * 16), 16, yt);
+                }
+                if colours {
+                    back(c.add(C0[0] - 8), c.add(C0[1] - 8), S, ct);
+                }
             }
         }
         touched
@@ -302,7 +329,7 @@ impl<'a> Painter<'a> {
         let f = &mut *self.f;
         // `n` pixels of a plane of another macroblock, from the last picture.
         let last = |at: usize, p: usize, x: usize, y: usize, n: usize| {
-            &self.from.d[at * BLOCK + PLANE[p] + y * if p == 0 { 16 } else { 8 } + x..][..n]
+            &self.p.last(at)[PLANE[p] + y * if p == 0 { 16 } else { 8 } + x..][..n]
         };
         let still = |bit: u8| near >> 4 & bit != 0;
         let (at, up) = (self.at, self.at.wrapping_sub(self.wide));

@@ -2,10 +2,9 @@
 //! macroblock what is to be done (reader.rs); the other makes the pixels (painter.rs). Between them the
 //! notes, called jobs, go through a small ring in fast memory.
 
-use crate::MAX_BLOCKS;
 use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 
 /// Two processors that work together.
 pub trait Team: Sync {
@@ -19,20 +18,6 @@ pub type Mv = [i16; 2];
 #[derive(Clone, Copy)]
 #[repr(align(4))]
 pub struct Words<T>(pub T);
-
-/// One byte per macroblock, not 0 where the two pictures differ. The painter writes only where the reader
-/// has already been in this picture, so neither has to wait for the other. The same goes for the pixels.
-pub struct Stale(pub [AtomicU8; MAX_BLOCKS]);
-impl Stale {
-    #[inline(always)]
-    pub fn get(&self, at: usize) -> bool {
-        self.0[at].load(Relaxed) != 0
-    }
-    #[inline(always)]
-    pub fn set(&self, at: usize, v: bool) {
-        self.0[at].store(v as u8, Relaxed);
-    }
-}
 
 /// How strongly to smooth each quarter of each edge: upright ones from the left, then level ones from
 /// the top. `qp` is the quality of the neighbours on the left and above.

@@ -2,8 +2,7 @@
 
 use crate::bits::Bits;
 use crate::line::*;
-use crate::pixels::BLOCK;
-use crate::{cavlc, words, MAX_WIDE};
+use crate::{cavlc, MAX_WIDE};
 
 mod dense;
 
@@ -157,10 +156,6 @@ pub fn chroma_qp(qp: i32, offset: i32) -> i32 {
 
 pub struct Reader<'a> {
     n: &'a mut Notes,
-    stale: &'a Stale,
-    from: &'a [u8],
-    /// The picture in the making. It is the painter's up to the last job sent, and beyond that this reader's.
-    to: *mut u8,
     out: Writer<'a>,
     job: *mut Job, // the current macroblock's
     len: usize,    // numbers in it so far
@@ -178,15 +173,13 @@ pub struct Reader<'a> {
     cbp: u8,      // which parts have coefficients
     new_qp: bool, // the last macroblock changed the quality
 }
-// SAFETY: `job` points into the line that `out` writes to, and `to` lives as long as `from`.
+// SAFETY: `job` points into the line that `out` writes to.
 unsafe impl Send for Reader<'_> {}
 
 impl<'a> Reader<'a> {
-    /// SAFETY: `to` must be as large as `from`, both whole macroblocks, and stay as long.
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe fn new(n: &'a mut Notes, stale: &'a Stale, from: &'a [u8], to: *mut u8, mut out: Writer<'a>, wide: usize, first: usize, s: Slice, slice: u8) -> Self {
+    pub fn new(n: &'a mut Notes, mut out: Writer<'a>, wide: usize, first: usize, s: Slice, slice: u8) -> Self {
         let job = out.room();
-        Reader { n, stale, from, to, out, job, len: 0, wide, x: first % wide, y: first / wide, at: first, s, slice, near: 0, intra: false, parts: false, marks: 0, cbp: 0, new_qp: false }
+        Reader { n, out, job, len: 0, wide, x: first % wide, y: first / wide, at: first, s, slice, near: 0, intra: false, parts: false, marks: 0, cbp: 0, new_qp: false }
     }
     #[inline(always)]
     fn h(&self) -> &Head {
@@ -334,11 +327,10 @@ impl<'a> Reader<'a> {
     /// A macroblock the stream says nothing about.
     #[inline(always)]
     fn skip(&mut self) {
-        // Between neighbours that stand still it stands still too. Nothing is left to do for it
-        // when the picture already has it.
+        // Between neighbours that stand still it stands still too, and nothing is to be done for it.
         let (l, t) = (&mut self.n.left.info, &mut self.n.above[self.x].info);
         let rests = |i: &Info| i.still && i.slice == self.slice;
-        if self.x > 0 && rests(l) && rests(t) && !self.stale.get(self.at) {
+        if self.x > 0 && rests(l) && rests(t) {
             self.n.corner = Corner { info: *t, mv: [0; 2] };
             for i in [l, t] {
                 (i.qp, i.marks, i.cbp) = (self.s.qp as u8, dense::SKIPPED, 0);
@@ -368,20 +360,10 @@ impl<'a> Reader<'a> {
             self.finish(Kind::Moved);
         }
     }
-    /// The macroblock is the same as in the last picture.
+    /// The macroblock is the same as in the last picture. It stays where it is.
     fn still(&mut self) {
         let edges = self.edges(true);
         self.leave(true);
-        if self.stale.get(self.at) {
-            self.stale.set(self.at, false);
-            let at = self.at * BLOCK;
-            let from = &self.from[at..at + BLOCK];
-            // SAFETY: the painter does not touch this macroblock before a job for it or a later one.
-            let to = unsafe { core::slice::from_raw_parts_mut(self.to.add(at), BLOCK) };
-            for i in (0..BLOCK).step_by(16) {
-                unsafe { words::copy::<4>(to, i, from, i) };
-            }
-        }
         if edges.any() {
             self.send(Kind::Still, &edges);
         }
