@@ -87,6 +87,18 @@ fn a_drag_goes_by_its_points() {
 }
 
 #[test]
+fn a_drag_may_keep_its_finger_down() {
+    let mut points = Default::default();
+    let mut p = Play::new(parse("drag 0 10 10 300 10 ms=1000 keep", &mut points).unwrap(), SCREEN).unwrap();
+    let all: Vec<_> = p.by_ref().collect();
+    assert!(all.iter().all(|r| finger(r, 0).is_some()));
+    assert!(near(finger(all.last().unwrap(), 0).unwrap(), (300., 10.), 0.05));
+    assert!(all.last().unwrap().at >= 1000);
+    assert_eq!(p.kept(), Some(Point { x: 300., y: 10. }));
+    assert!(play("pinch 176 360 2 ms=2000").last().unwrap().at > 2000);
+}
+
+#[test]
 fn two_fingers() {
     let apart = |r: &Report| finger(r, 0).zip(finger(r, 1)).map(|(a, b)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt());
     let r = play("pinch 176 360 2");
@@ -113,7 +125,7 @@ fn typing() {
 #[test]
 fn nonsense_is_refused() {
     for line in ["", "tap", "tap 1", "tap 1290 10", "tap -1 10", "tap 1 1 99", "tap x 1", "swipe 1 1 1 1", "swipe 1 1 9 9 3", "drag 0 1 1", "pinch 9 9 1",
-        "type ", "type é", "key", "key foo", "key a+b", "dance", "drag 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9"] {
+        "type ", "type é", "key", "key foo", "key a+b", "dance", "tap 1 1 keep", "tap 1 1 ms=100", "drag 0 1 1 9 9 ms=5", "drag 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9"] {
         assert!(refused(line), "{line}");
     }
 }

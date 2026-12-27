@@ -40,6 +40,8 @@ struct Strokes {
     stir: f32,
     /// Starts and ends slowly.
     eased: bool,
+    /// The finger stays down at the end.
+    keep: bool,
 }
 
 enum What<'a> {
@@ -93,7 +95,7 @@ impl<'a> Play<'a> {
         let still = |at, times, hold| {
             let mut points = [at; POINTS];
             points[0] = at;
-            Strokes { path: Path::Line { points, count: 1, fingers: 1, gap: Point::default() }, times, hold, moving: 0, stand: 0, gap: TAP_GAP, stir: 0., eased: false }
+            Strokes { path: Path::Line { points, count: 1, fingers: 1, gap: Point::default() }, times, hold, moving: 0, stand: 0, gap: TAP_GAP, stir: 0., eased: false, keep: false }
         };
         let on = |p: Point| if screen.holds(p) { Ok(p) } else { Err(c"that place is outside the picture") };
         // An upright device is about half as wide as this, a lying one longer.
@@ -117,9 +119,9 @@ impl<'a> Play<'a> {
                 let gap = Point { x: -(to.y - from.y) / l * 0.07 * short, y: (to.x - from.x) / l * 0.07 * short };
                 let moving = if flick { (far * 300.).clamp(80., 250.) } else { (far / times as f32 * 700.).clamp(180., 250.) };
                 What::Strokes(Strokes { path: Path::Line { points, count: 2, fingers, gap }, times, hold: 0, moving: moving as u32,
-                    stand: if flick { 0 } else { STAND }, gap: STROKE_GAP, stir: 1., eased: !flick })
+                    stand: if flick { 0 } else { STAND }, gap: STROKE_GAP, stir: 1., eased: !flick, keep: false })
             }
-            Action::Drag { points: p, hold } => {
+            Action::Drag { points: p, hold, ms, keep } => {
                 let mut points = [Point::default(); POINTS];
                 for (to, &from) in points.iter_mut().zip(p) {
                     *to = on(from)?;
@@ -131,9 +133,10 @@ impl<'a> Play<'a> {
                 // What was picked up needs time to land, and a hand that carries something stirs more.
                 let (stand, stir) = if hold > 0 { (hold.max(600), 3.) } else { (STAND, 1.) };
                 let moving = (l / screen.height.max(screen.width) * 1500.).clamp(300., 3000.) as u32;
-                What::Strokes(Strokes { path: Path::Line { points, count: p.len(), fingers: 1, gap: Point::default() }, times: 1, hold, moving, stand, gap: 0, stir, eased: true })
+                let moving = if ms > 0 { ms } else { moving };
+                What::Strokes(Strokes { path: Path::Line { points, count: p.len(), fingers: 1, gap: Point::default() }, times: 1, hold, moving, stand, gap: 0, stir, eased: true, keep })
             }
-            Action::Pinch { at, zoom, turn } => {
+            Action::Pinch { at, zoom, turn, ms } => {
                 if !(0.05..=20.).contains(&zoom) || turn.abs() > 360. || (zoom == 1. && turn == 0.) {
                     return Err(c"nothing to pinch or turn");
                 }
@@ -141,7 +144,7 @@ impl<'a> Play<'a> {
                 let least = 0.03 * short;
                 let radius = if zoom > 1. { ((big / zoom).max(least), big) } else { (big, (big * zoom).max(least)) };
                 What::Strokes(Strokes { path: Path::Ring { at: on(at)?, radius, angle: (45., 45. + turn) }, times: 1, hold: 0,
-                    moving: if turn != 0. { 600 } else { 400 }, stand: STAND, gap: 0, stir: 1., eased: true })
+                    moving: if ms > 0 { ms } else if turn != 0. { 600 } else { 400 }, stand: STAND, gap: 0, stir: 1., eased: true, keep: false })
             }
             Action::Type(text) => {
                 if text.is_empty() || text.bytes().any(|c| keys::letter(c).is_none()) {
@@ -157,6 +160,14 @@ impl<'a> Play<'a> {
             Action::Back => What::Key(Report::media(0, BACK), 40),
         };
         Ok(Play { what, screen, at: 0, done: 0, step: 0 })
+    }
+
+    /// Where the finger stays down, after a drag that keeps it there.
+    pub fn kept(&self) -> Option<Point> {
+        match &self.what {
+            What::Strokes(Strokes { path: Path::Line { points, count, .. }, keep: true, .. }) => Some(points[count - 1]),
+            _ => None,
+        }
     }
 
     /// The last report reached the device late. Android then forgets how fast the finger was, and a flick that lifts now has
@@ -232,7 +243,7 @@ impl Strokes {
         }
         let at = from + if step == 0 { 0 } else { self.hold };
         if step <= moves {
-            return (Report::fingers(at + t, true, &places[..n]), false);
+            return (Report::fingers(at + t, true, &places[..n]), self.keep && step == moves);
         }
         // A flick lifts one step after its last move, so that it lets go at speed.
         let up = at + way + if self.stand == 0 && moves > 0 { STEP } else { 0 };

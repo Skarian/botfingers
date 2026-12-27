@@ -77,7 +77,10 @@ static void keys(void *arg) {
     usb_serial_jtag_driver_config_t c = {.rx_buffer_size = 256, .tx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&c));
     for (char k;;) {
-        if (usb_serial_jtag_read_bytes(&k, 1, portMAX_DELAY) != 1) continue;
+        if (usb_serial_jtag_read_bytes(&k, 1, pdMS_TO_TICKS(2000)) != 1) {
+            touch_watch();
+            continue;
+        }
         if (k == 'j') screen_send();
         if (k == 'r') sink_listen();
         if (k == 'p') touch_pair();

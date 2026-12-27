@@ -58,10 +58,10 @@ pub enum Action<'a> {
     Hold { at: Point, ms: u32 },
     /// Moves the content as far as the finger goes, or as a flick lets it fly on.
     Swipe { from: Point, to: Point, fingers: usize, flick: bool },
-    /// One finger all the way, down for `hold` ms first.
-    Drag { points: &'a [Point], hold: u32 },
+    /// One finger all the way, down for `hold` ms first. `ms`: how long the way takes, 0: by its length. `keep`: it stays down.
+    Drag { points: &'a [Point], hold: u32, ms: u32, keep: bool },
     /// Two fingers: `zoom` above 1 moves them apart. `turn` in degrees, clockwise.
-    Pinch { at: Point, zoom: f32, turn: f32 },
+    Pinch { at: Point, zoom: f32, turn: f32, ms: u32 },
     Type(&'a str),
     /// Such as `enter` or `ctrl+a`.
     Key(&'a str),
@@ -71,7 +71,8 @@ pub enum Action<'a> {
 
 /// Reads "tap 100 200", "tap 100 200 2", "hold 100 200 800", "swipe 100 900 100 300", "flick 100 900 100 300",
 /// "drag 500 10 10 300 300" (hold ms, then points), "pinch 200 400 2", "turn 200 400 90", "type hello", "key ctrl+a",
-/// "home", "back". `points` holds a drag's.
+/// "home", "back". After the numbers of a drag, pinch or turn "ms=800" says how long it moves, and "keep" leaves a drag's finger
+/// down. `points` holds a drag's.
 #[cfg_attr(target_os = "none", link_section = ".cold")]
 pub fn parse<'a>(line: &'a str, points: &'a mut [Point; POINTS]) -> Result<Action<'a>, &'static CStr> {
     let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -84,7 +85,16 @@ pub fn parse<'a>(line: &'a str, points: &'a mut [Point; POINTS]) -> Result<Actio
     }
     let mut v = [0f32; 1 + 2 * POINTS];
     let mut n = 0;
+    let (mut ms, mut keep) = (0, false);
     for word in rest.split_ascii_whitespace() {
+        if let Some(t) = word.strip_prefix("ms=") {
+            ms = t.parse().ok().filter(|t| (50..=30000).contains(t)).ok_or(c"a move takes 50 to 30000 ms")?;
+            continue;
+        }
+        if word == "keep" {
+            keep = true;
+            continue;
+        }
         // Whole numbers with an optional fraction: the core library's reader of floats is large.
         let (whole, part) = word.split_once('.').unwrap_or((word, ""));
         let bad = c"a number is wrong";
@@ -97,6 +107,9 @@ pub fn parse<'a>(line: &'a str, points: &'a mut [Point; POINTS]) -> Result<Actio
         *v.get_mut(n).ok_or(c"too many numbers")? = x;
         n += 1;
     }
+    if (ms > 0 && !matches!(name, "drag" | "pinch" | "turn")) || (keep && name != "drag") {
+        return Err(c"this action cannot do that");
+    }
     let at = |i: usize| Point { x: v[i], y: v[i + 1] };
     Ok(match (name, n) {
         ("tap", 2 | 3) => Action::Tap { at: at(0), times: if n == 3 { v[2] as u32 } else { 1 } },
@@ -104,15 +117,15 @@ pub fn parse<'a>(line: &'a str, points: &'a mut [Point; POINTS]) -> Result<Actio
         ("swipe" | "flick", 4 | 5) => {
             Action::Swipe { from: at(0), to: at(2), fingers: if n == 5 { v[4] as usize } else { 1 }, flick: name == "flick" }
         }
-        ("drag", 5..) if n % 2 == 1 => {
+        ("drag", 3..) if n % 2 == 1 => {
             let count = n / 2;
             for i in 0..count {
                 points[i] = at(1 + 2 * i);
             }
-            Action::Drag { points: &points[..count], hold: v[0] as u32 }
+            Action::Drag { points: &points[..count], hold: v[0] as u32, ms, keep }
         }
-        ("pinch", 3) => Action::Pinch { at: at(0), zoom: v[2], turn: 0. },
-        ("turn", 3) => Action::Pinch { at: at(0), zoom: 1., turn: v[2] },
+        ("pinch", 3) => Action::Pinch { at: at(0), zoom: v[2], turn: 0., ms },
+        ("turn", 3) => Action::Pinch { at: at(0), zoom: 1., turn: v[2], ms },
         _ => return Err(c"no such action, or a wrong count of numbers"),
     })
 }

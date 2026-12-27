@@ -33,7 +33,7 @@ static struct { char *at; size_t n, room; bool full; } out;
 
 static char *more(size_t n) {
     if (out.n + n > out.room) {
-        size_t room = 2 * (out.n + n);
+        size_t room = out.n + n + 8192;
         char *b = heap_caps_realloc(out.at, room, MALLOC_CAP_SPIRAM);
         if (!b) return out.full = true, NULL;
         out.at = b, out.room = room;
@@ -53,21 +53,21 @@ static void put_json(cJSON *j) { // and frees it
     cJSON_Delete(j);
 }
 
-// A tool's result: the picture if there is one, then a text.
-static void result(const uint8_t *jpeg, size_t size, const char *text, bool wrong) {
-    put("{\"content\":[");
-    if (size) {
-        put("{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"");
-        size_t room = size / 3 * 4 + 8, n = 0;
-        char *to = more(room);
-        if (to && !mbedtls_base64_encode((unsigned char *)to, room, &n, jpeg, size)) out.n += n;
-        else out.full = true;
-        put("\"},");
-    }
+// A tool's result: put("{\"content\":["), then pictures if there are any, then a text.
+static void add_picture(const uint8_t *jpeg, size_t size) {
+    put("{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"");
+    size_t room = size / 3 * 4 + 8, n = 0;
+    char *to = more(room);
+    if (to && !mbedtls_base64_encode((unsigned char *)to, room, &n, jpeg, size)) out.n += n;
+    else out.full = true;
+    put("\"},");
+}
+static void add_text(const char *text, bool wrong) {
     put("{\"type\":\"text\",\"text\":");
     put_json(cJSON_CreateStringReference(text));
     put(wrong ? "}],\"isError\":true}" : "}],\"isError\":false}");
 }
+static void say(const char *text, bool wrong) { put("{\"content\":["), add_text(text, wrong); }
 
 // The screen from now on, after `said`. held: see touch_held().
 static void show(const char *said, int held) {
@@ -79,7 +79,7 @@ static void show(const char *said, int held) {
     const char *way;
     if (!size || !screen_size(&w, &h)) {
         snprintf(text, sizeof text, "%s There is no picture: the device does not mirror its screen." AGAIN, said);
-        return result(NULL, 0, text, true);
+        return say(text, true);
     }
     int n = snprintf(text, sizeof text, "%s Screen %ux%u", said, (unsigned)w, (unsigned)h);
     if (devices_here(&way)) n += snprintf(text + n, sizeof text - n, ", orientation %s", way);
@@ -89,7 +89,29 @@ static void show(const char *said, int held) {
             "a tap may have become a long press. Check the picture before you go on.", held);
     if (behind)
         snprintf(text + n, sizeof text - n, "\nThe video is late: this picture is %d ms old. Take a screenshot before you act on it.", behind);
-    result(jpeg, size, text, false);
+    put("{\"content\":["), add_picture(jpeg, size), add_text(text, false);
+}
+
+// A long screen, about half of it at a time.
+static void capture(int swipes, bool up) {
+    size_t w, h, size;
+    if (!screen_size(&w, &h)) return say("the device does not mirror its screen." AGAIN, true);
+    char line[60], text[300];
+    int y = h * 7 / 10, to = h * 3 / 10, n = 0;
+    snprintf(line, sizeof line, "swipe %d %d %d %d", (int)w / 2, up ? to : y, (int)w / 2, up ? y : to);
+    const char *e = NULL;
+    put("{\"content\":[");
+    for (;; n++) {
+        if (n) vTaskDelay(pdMS_TO_TICKS(devices_wait(line)));
+        air_catch_up(), sink_catch_up(), screen_catch_up();
+        const uint8_t *jpeg = screen_jpeg(&size);
+        if (!size) break;
+        add_picture(jpeg, size);
+        if (n == swipes || (e = touch_do(line))) { n++; break; }
+    }
+    snprintf(text, sizeof text, "%d pictures, in order; the last one is the screen now, %ux%u. If the last ones show the same, that is the end.%s%s", n,
+        (unsigned)w, (unsigned)h, e ? " It stopped early: " : "", e ?: "");
+    add_text(text, e);
 }
 
 static char wrong[200]; // what is, in a call
@@ -121,6 +143,15 @@ static bool add(char *line, size_t room, const cJSON *a, const char *names, doub
     return true;
 }
 
+static bool lasting(const cJSON *a, char *line, size_t room) {
+    double ms;
+    if (!cJSON_GetObjectItemCaseSensitive(a, "duration_ms")) return true;
+    if (!number(a, "duration_ms", &ms)) return strcpy(wrong, "duration_ms must be a number. Nothing was sent."), false;
+    size_t l = strlen(line);
+    snprintf(line + l, room - l, " ms=%d", (int)ms);
+    return true;
+}
+
 // The tool's action as a line for touch_do(), or an empty one if it is no action. false: see `wrong`.
 static bool action(const char *tool, const cJSON *a, char *line, size_t room) {
     *line = 0;
@@ -129,8 +160,9 @@ static bool action(const char *tool, const cJSON *a, char *line, size_t room) {
     if (IS("tap")) return LINE("tap", "x y ?count", 1);
     if (IS("longpress")) return LINE("hold", "x y ?duration_ms", 1000);
     if (IS("swipe")) return LINE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "flick")) ? "flick" : "swipe", "x1 y1 x2 y2 ?fingers", 1);
-    if (IS("pinch")) return LINE("pinch", "x y scale", 0);
-    if (IS("rotate")) return LINE("turn", "x y degrees", 0);
+    if (IS("pinch")) return LINE("pinch", "x y scale", 0) && lasting(a, line, room);
+    if (IS("rotate")) return LINE("turn", "x y degrees", 0) && lasting(a, line, room);
+    if (IS("lift")) return strcpy(line, "lift"), true;
     if (IS("press_home")) return strcpy(line, "home"), true;
     if (IS("press_key")) {
         const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "key"));
@@ -146,6 +178,8 @@ static bool action(const char *tool, const cJSON *a, char *line, size_t room) {
             if (!cJSON_IsNumber(p) || fabs(p->valuedouble) >= 1e6) return strcpy(wrong, "path must be numbers: x1, y1, x2, y2, ... Nothing was sent."), false;
             snprintf(line + l, room - l, fmod(p->valuedouble, 1) ? " %.2f" : " %.0f", p->valuedouble);
         }
+        if (!lasting(a, line, room)) return false;
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "keep_down"))) strlcat(line, " keep", room);
     }
     return true;
 }
@@ -194,12 +228,18 @@ static void call(const char *tool, const cJSON *a) {
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "name")) ?: "";
     ESP_LOGI(TAG, "%s", tool);
     if (cJSON_GetObjectItemCaseSensitive(a, "wait_ms") && !IS("add_device") && (!number(a, "wait_ms", &wait) || wait < 0 || wait > WAIT_MOST))
-        return result(NULL, 0, "wait_ms is 0 to 15000. Nothing was sent.", true);
+        return say("wait_ms is 0 to 15000. Nothing was sent.", true);
     if (IS("screenshot")) return vTaskDelay(pdMS_TO_TICKS(wait < 0 ? 0 : (int)wait)), air_catch_up(), show("The screen now.", 0);
-    if (IS("connect")) return (e = connect_to(a)) ? result(NULL, 0, e, true) : (air_catch_up(), show("Connected.", 0));
+    if (IS("connect")) return (e = connect_to(a)) ? say(e, true) : (air_catch_up(), show("Connected.", 0));
+    if (IS("scroll_capture")) {
+        double n = 3;
+        const char *way = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "direction")) ?: "down";
+        if (cJSON_GetObjectItemCaseSensitive(a, "swipes") && (!number(a, "swipes", &n) || n < 1 || n > 8)) return say("swipes is 1 to 8. Nothing was sent.", true);
+        return capture(n, !strcmp(way, "up"));
+    }
     if (IS("pair_device")) {
         touch_pair();
-        return result(NULL, 0, "For 3 minutes a new device may pair.\nNEXT: Ask the user to open the Bluetooth settings on the device, tap \"" NAME "\" and accept. "
+        return say("For 3 minutes a new device may pair.\nNEXT: Ask the user to open the Bluetooth settings on the device, tap \"" NAME "\" and accept. "
             "Then ask what to call it, and call add_device.", false);
     }
     if (IS("list_devices") || IS("add_device") || IS("remove_device")) {
@@ -210,19 +250,19 @@ static void call(const char *tool, const cJSON *a) {
             cJSON_free(body);
         }
         char *list = e ? NULL : devices_list();
-        result(NULL, 0, e ?: list ?: "no memory", !list);
+        say(e ?: list ?: "no memory", !list);
         free(list);
         return;
     }
     if (IS("set_orientation")) {
         e = devices_orientation(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "orientation")));
-        return result(NULL, 0, e ?: "From now on touches go by this orientation, until the mirroring ends.", e);
+        return say(e ?: "From now on touches go by this orientation, until the mirroring ends.", e);
     }
     if (IS("type_text")) strcpy(line, "type"), e = type(text);
     else if (!action(tool, a, line, sizeof line)) e = wrong;
     else if (!*line) e = "there is no such tool";
     else e = touch_do(line);
-    if (e) return result(NULL, 0, e, true);
+    if (e) return say(e, true);
     vTaskDelay(pdMS_TO_TICKS(wait < 0 ? devices_wait(line) : (int)wait));
     air_catch_up();
     show("Done.", touch_held());

@@ -66,6 +66,7 @@ static device *here(void) {
 
 int devices_wait(const char *line) {
     device *d = here();
+    if (!strcmp(line, "lift")) line = "drag"; // its end
     size_t n = strcspn(line, " ");
     for (int i = 0; i < KINDS; i++)
         if (n == strlen(kinds[i]) && !strncmp(line, kinds[i], n)) return d ? d->wait[i] : WAIT_MS;

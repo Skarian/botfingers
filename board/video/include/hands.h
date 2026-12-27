@@ -19,3 +19,5 @@ extern const size_t hands_map_len;
 const char *hands_start(const char *line, size_t width, size_t height, int turn);
 void hands_late(void); // the last report reached the device late: a flick goes on for a moment
 bool hands_next(hands_report *r); // false: it is over
+bool hands_held(void); // the last drag left its finger down: another one goes on from there, "lift" lifts it
+void hands_forget(void); // there is no such finger any more

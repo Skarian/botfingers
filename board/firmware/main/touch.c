@@ -24,6 +24,7 @@ static const char *TAG = "touch";
 #define PRIORITY 18 // above the video
 #define SEND_MS 1000 // how long a report may take
 #define QUICK_MS 100 // two reports in a row that arrive this fast: the link is good enough for a finger to go down
+#define HELD_MS 55000 // how long a drag may leave its finger down
 #define LIFT_MS 5000 // the one that lifts the fingers: longer than a link lives without a word
 
 void ble_store_config_init(void); // has no header
@@ -97,6 +98,7 @@ static const struct ble_gatt_svc_def services[] = {
     {0},
 };
 
+static atomic_uint links; // how many have ended
 static int event(struct ble_gap_event *e, void *arg);
 
 static void address_of(uint8_t tag, uint8_t out[6]) {
@@ -182,7 +184,10 @@ static int event(struct ble_gap_event *e, void *arg) {
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "the phone left, reason 0x%x", e->disconnect.reason);
-        if (phone == e->disconnect.conn.conn_handle) phone = -1;
+        if (phone == e->disconnect.conn.conn_handle) {
+            phone = -1;
+            links++;
+        }
         show();
         break;
     case BLE_GAP_EVENT_CONN_UPDATE:
@@ -226,6 +231,9 @@ static int event(struct ble_gap_event *e, void *arg) {
             ble_store_util_delete_peer(&d.peer_id_addr);
         }
         return BLE_GAP_REPEAT_PAIRING_RETRY;
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        ESP_LOGI(TAG, "mode: %d and %d, status %d", e->phy_updated.tx_phy, e->phy_updated.rx_phy, e->phy_updated.status);
+        break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         ESP_LOGI(TAG, "takes reports of %d: %d", e->subscribe.attr_handle, e->subscribe.cur_notify);
         break;
@@ -244,6 +252,7 @@ uint16_t ble_hs_hci_get_avail_pkts(void); // NimBLE's own: free places in the ra
 static uint16_t places;                   // all of them
 static int64_t delivered;                 // when the last report was
 static int longest;                       // ms between two of this action's
+static int64_t held_since;                // the last action's end
 static int held;                          // the most that one of them came later than it should, after the one before
 
 // Returns when the phone has it: only so the next ones keep their distance after a delay.
@@ -294,22 +303,15 @@ static bool quick(void) {
 
 int touch_held(void) { return held; }
 
-const char *touch_do(const char *line) {
-    if (!strncmp(line, "orientation ", 12)) return devices_orientation(line + 12);
-    if (phone < 0) return "no device is connected over Bluetooth. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
-    int turn;
-    const char *stranger = devices_turn(&turn);
-    if (stranger) return stranger;
-    size_t width, height;
-    if (!screen_size(&width, &height)) return "the device does not mirror its screen. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
-    xSemaphoreTake(one, portMAX_DELAY);
+static const char *run(const char *line, size_t width, size_t height, int turn) {
+    bool down = hands_held(); // then a report without a finger would lift it
     const char *wrong = hands_start(line, width, height, turn);
     // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
     UBaseType_t usual = uxTaskPriorityGet(NULL);
     vTaskPrioritySet(NULL, PRIORITY);
     places = ble_hs_hci_get_avail_pkts();
     held = 0;
-    if (!wrong && !quick()) wrong = "nothing was touched: the Bluetooth link is too slow just now.\nNEXT: Try again. If it stays so, ask the user to bring the device closer to the board.";
+    if (!wrong && !down && !quick()) wrong = "nothing was touched: the Bluetooth link is too slow just now.\nNEXT: Try again. If it stays so, ask the user to bring the device closer to the board.";
     int64_t start = esp_timer_get_time();
     delivered = longest = 0;
     uint32_t last = 0;
@@ -327,8 +329,41 @@ const char *touch_do(const char *line) {
     }
     ESP_LOGI(TAG, "%s; at most %d ms between two reports", wrong ?: "done", longest);
     vTaskPrioritySet(NULL, usual);
+    return wrong;
+}
+
+const char *touch_do(const char *line) {
+    if (!strncmp(line, "orientation ", 12)) return devices_orientation(line + 12);
+    if (phone < 0) return "no device is connected over Bluetooth. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
+    int turn;
+    const char *stranger = devices_turn(&turn);
+    if (stranger) return stranger;
+    size_t width, height;
+    if (!screen_size(&width, &height)) return "the device does not mirror its screen. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
+    xSemaphoreTake(one, portMAX_DELAY);
+    static unsigned link; // the one on which a finger may be down
+    if (link != links) hands_forget();
+    link = links;
+    bool on = !strncmp(line, "drag ", 5) || !strcmp(line, "lift");
+    const char *wrong = hands_held() && !on ? run("lift", width, height, turn) : NULL;
+    if (!wrong) wrong = run(line, width, height, turn);
+    held_since = esp_timer_get_time();
     xSemaphoreGive(one);
     return wrong;
+}
+
+// Now and then: a finger does not stay down for ever.
+void touch_watch(void) {
+    if (xSemaphoreTake(one, 0)) { // or an action is going on, which starts the time anew
+        bool long_ago = hands_held() && esp_timer_get_time() - held_since > HELD_MS * 1000LL;
+        xSemaphoreGive(one);
+        if (long_ago) touch_do("lift");
+    }
+    int8_t dbm;
+    uint8_t out = 0, in = 0;
+    if (phone < 0 || !screen_size(&(size_t){0}, &(size_t){0}) || ble_gap_conn_rssi(phone, &dbm)) return;
+    ble_gap_read_le_phy(phone, &out, &in);
+    ESP_LOGI(TAG, "signal %d dBm, mode %d and %d", dbm, out, in);
 }
 
 _Static_assert(sizeof(ble_addr_t) == 7, "devices.c takes it as 7 bytes");
