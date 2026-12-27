@@ -121,7 +121,7 @@ static bool allowed(httpd_req_t *r) {
     return false;
 }
 
-static esp_err_t send_picture(httpd_req_t *r) {
+static esp_err_t send_picture(httpd_req_t *r, int held) {
     int behind = sink_catch_up();
     screen_catch_up();
     char ms[12];
@@ -129,6 +129,11 @@ static esp_err_t send_picture(httpd_req_t *r) {
         ESP_LOGW(TAG, "the video is %d ms behind", behind);
         snprintf(ms, sizeof ms, "%d", behind);
         httpd_resp_set_hdr(r, "X-Behind-Ms", ms); // the agent must know that this is not the present
+    }
+    char late[12];
+    if (held > 200) { // a tap may have become a long press
+        snprintf(late, sizeof late, "%d", held);
+        httpd_resp_set_hdr(r, "X-Held-Ms", late);
     }
     size_t n;
     const uint8_t *d = screen_jpeg(&n);
@@ -140,7 +145,7 @@ static esp_err_t send_picture(httpd_req_t *r) {
     return e;
 }
 
-static esp_err_t picture(httpd_req_t *r) { return allowed(r) ? send_picture(r) : ESP_OK; }
+static esp_err_t picture(httpd_req_t *r) { return allowed(r) ? send_picture(r, 0) : ESP_OK; }
 
 // Does an action, such as "tap 100 200" (board/hands). The answer is the picture a moment later: the device's wait for this
 // kind of action, or "&wait=3000" for an action that is known to take longer, or shorter. If something still moves, the agent can look again.
@@ -160,7 +165,7 @@ static esp_err_t act(httpd_req_t *r) {
     if (wrong) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, wrong);
     vTaskDelay(pdMS_TO_TICKS(wait < 0 ? devices_wait(line) : wait));
     air_catch_up();
-    return send_picture(r);
+    return send_picture(r, touch_held());
 }
 
 // The devices, see devices.c: each request's name is what the agent wants done.

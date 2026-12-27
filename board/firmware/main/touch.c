@@ -23,6 +23,7 @@ static const char *TAG = "touch";
 #define LATE_MS 25  // half of what makes Android forget a finger's speed, and some
 #define PRIORITY 18 // above the video
 #define SEND_MS 1000 // how long a report may take
+#define QUICK_MS 100 // two reports in a row that arrive this fast: the link is good enough for a finger to go down
 #define LIFT_MS 5000 // the one that lifts the fingers: longer than a link lives without a word
 
 void ble_store_config_init(void); // has no header
@@ -243,6 +244,7 @@ uint16_t ble_hs_hci_get_avail_pkts(void); // NimBLE's own: free places in the ra
 static uint16_t places;                   // all of them
 static int64_t delivered;                 // when the last report was
 static int longest;                       // ms between two of this action's
+static int held;                          // the most that one of them came later than it should, after the one before
 
 // Returns when the phone has it: only so the next ones keep their distance after a delay.
 static bool send(const hands_report *r, int ms) {
@@ -277,6 +279,21 @@ static void let_go(hands_report last) {
     for (int i = 0; i < 3; i++) send(&up[i], LIFT_MS);
 }
 
+// The radio is shared with the video, and now and then nothing gets through for a while. A finger that is down then stays down,
+// and a tap becomes a long press. So before it goes down, reports without a finger show whether the link is quick.
+static bool quick(void) {
+    static const hands_report none = {.id = HANDS_TOUCH, .len = 31};
+    int64_t start = esp_timer_get_time();
+    for (int good = 0; good < 2;) {
+        int64_t t = esp_timer_get_time();
+        if (t - start > 3000000 || !send(&none, LIFT_MS)) return false;
+        good = esp_timer_get_time() - t > QUICK_MS * 1000 ? 0 : good + 1;
+    }
+    return true;
+}
+
+int touch_held(void) { return held; }
+
 const char *touch_do(const char *line) {
     if (!strncmp(line, "orientation ", 12)) return devices_orientation(line + 12);
     if (phone < 0) return "no device is connected over Bluetooth";
@@ -290,10 +307,14 @@ const char *touch_do(const char *line) {
     // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
     UBaseType_t usual = uxTaskPriorityGet(NULL);
     vTaskPrioritySet(NULL, PRIORITY);
-    int64_t start = esp_timer_get_time();
     places = ble_hs_hci_get_avail_pkts();
+    held = 0;
+    if (!wrong && !quick()) wrong = "nothing was touched: the Bluetooth link is too slow just now. Try again; if it stays so, the device is too far from the board";
+    int64_t start = esp_timer_get_time();
     delivered = longest = 0;
-    for (hands_report r; !wrong && hands_next(&r);) {
+    uint32_t last = 0;
+    for (hands_report r; !wrong && hands_next(&r); last = r.at) {
+        int64_t before = delivered;
         int64_t early = start + r.at * 1000LL - esp_timer_get_time();
         if (early > 0) vTaskDelay(pdMS_TO_TICKS((early + 999) / 1000));
         else if (early < -20000) start -= early; // the link held it up: go on at the right pace from here
@@ -301,6 +322,8 @@ const char *touch_do(const char *line) {
             wrong = "the Bluetooth link broke off in the middle: look at the screen before you go on";
             let_go(r);
         }
+        int more = before ? (delivered - before) / 1000 - (int)(r.at - last) : 0;
+        if (more > held) held = more;
     }
     ESP_LOGI(TAG, "%s; at most %d ms between two reports", wrong ?: "done", longest);
     vTaskPrioritySet(NULL, usual);

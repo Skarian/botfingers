@@ -48,6 +48,7 @@ void screen_send(void);      // as a JPEG to the serial port
 // The Bluetooth touch screen and keyboard.
 void touch_start(void);
 void touch_pair(void);                 // for 3 minutes a new device may pair; the one that is here leaves, and its picture
+int touch_held(void); // ms that a finger or key of the last action stayed down longer than it should, at most
 const char *touch_do(const char *line); // such as "tap 100 200", see board/hands; what went wrong, or NULL.
 bool touch_device(uint8_t address[7]);  // the one that is here; false: none
 bool touch_expect(const uint8_t address[7]); // this one from now on, no other; false: it never paired. It and the next write to the flash
