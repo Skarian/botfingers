@@ -77,15 +77,21 @@ static const char *set_waits(const cJSON *j, uint16_t to[KINDS]) {
     for (const cJSON *w = j ? j->child : NULL; w; w = w->next) {
         int i = 0;
         while (i < KINDS && strcmp(w->string ?: "", kinds[i])) i++;
-        if (i == KINDS) return "waitMs is for tap, hold, swipe, flick, drag, pinch, turn, type, key, home and back";
+        if (i == KINDS) return "wait_ms is for tap, hold, swipe, flick, drag, pinch, turn, type, key, home and back";
         double ms = cJSON_GetNumberValue(w);
-        if (!(ms >= 0 && ms <= WAIT_MOST)) return "each waitMs is 0 to 15000";
+        if (!(ms >= 0 && ms <= WAIT_MOST)) return "each wait_ms is 0 to 15000";
         to[i] = ms;
     }
     return NULL;
 }
 
 bool devices_know(const uint8_t address[7]) { return with_address(address); }
+
+bool devices_here(const char **orientation) {
+    device *d = here();
+    if (d) *orientation = turn_name(session == UNSET ? d->turn : session);
+    return d;
+}
 
 void devices_session_over(void) { session = UNSET; }
 
@@ -95,7 +101,7 @@ const char *devices_orientation(const char *name) {
 
 const char *devices_turn(int *turn) {
     device *d = here();
-    if (!d) return "this device is not registered yet: give its name, info and defaultOrientation";
+    if (!d) return "this device is not registered yet.\nNEXT: Ask the user what to call it, then call add_device.";
     int t = session == UNSET ? d->turn : session;
     *turn = t < 0 ? 0 : t;
     return NULL;
@@ -135,18 +141,18 @@ static const char *add(const char *body) {
     if (d) new = *d;
     else for (int i = 0; i < KINDS; i++) new.wait[i] = WAIT_MS;
     memcpy(new.address, a, 7);
-    cJSON *j = cJSON_Parse(body), *turn = cJSON_GetObjectItem(j, "defaultOrientation");
+    cJSON *j = cJSON_Parse(body), *turn = cJSON_GetObjectItem(j, "default_orientation");
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name")) ?: new.name;
     const char *info = cJSON_GetStringValue(cJSON_GetObjectItem(j, "info")) ?: new.info;
     device *same = with_name(name);
-    const char *e = set_waits(cJSON_GetObjectItem(j, "waitMs"), new.wait);
+    const char *e = set_waits(cJSON_GetObjectItem(j, "wait_ms"), new.wait);
     for (device *f = all; !d && f < all + MOST; f++)
         if (!*f->name) d = f;
     if (e) {}
     else if (!cJSON_IsObject(j)) e = "this is not JSON";
     else if (!*name || strlen(name) >= sizeof new.name) e = "it needs a name of up to 32 bytes";
     else if (!*info || strlen(info) >= sizeof new.info) e = "it needs info of up to 512 bytes: what device it is";
-    else if ((turn || !*new.name) && !turn_named(cJSON_GetStringValue(turn), &new.turn)) e = "it needs a defaultOrientation: " ORIENTATIONS;
+    else if ((turn || !*new.name) && !turn_named(cJSON_GetStringValue(turn), &new.turn)) e = "it needs a default_orientation: " ORIENTATIONS;
     else if (same && same != d) e = "another device has this name";
     else if (!d) snprintf(wrong, sizeof wrong, "there are %d devices already: remove one first", MOST), e = wrong;
     if (!e) {
@@ -163,7 +169,7 @@ static const char *add(const char *body) {
 
 static const char *use(const char *name) {
     device *d = with_name(name);
-    if (!d) return "no device has this name";
+    if (!d) return "no device has this name.\nNEXT: Call list_devices for the names.";
     if (d != here()) {
         if (!touch_expect(d->address)) return "it is not paired with this board any more: pair it again";
         session = UNSET;
@@ -173,7 +179,7 @@ static const char *use(const char *name) {
 
 static const char *forget(const char *name) {
     device *d = with_name(name);
-    if (!d) return "no device has this name";
+    if (!d) return "no device has this name.\nNEXT: Call list_devices for the names.";
     touch_forget(d->address);
     memset(d, 0, sizeof *d);
     session = UNSET;
@@ -209,15 +215,15 @@ char *devices_list(void) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "name", d->name);
         cJSON_AddStringToObject(o, "info", d->info);
-        cJSON_AddStringToObject(o, "defaultOrientation", turn_name(d->turn));
-        cJSON *w = cJSON_AddObjectToObject(o, "waitMs");
+        cJSON_AddStringToObject(o, "default_orientation", turn_name(d->turn));
+        cJSON *w = cJSON_AddObjectToObject(o, "wait_ms");
         for (int i = 0; i < KINDS; i++) cJSON_AddNumberToObject(w, kinds[i], d->wait[i]);
         cJSON_AddBoolToObject(o, "connected", d == now);
         if (d == now) cJSON_AddStringToObject(o, "orientation", turn_name(session == UNSET ? d->turn : session));
         cJSON_AddItemToArray(l, o);
     }
     size_t w, h;
-    cJSON_AddBoolToObject(j, "unregisteredDeviceConnected", someone && !now);
+    cJSON_AddBoolToObject(j, "unregistered_device_connected", someone && !now);
     cJSON_AddBoolToObject(j, "mirroring", screen_size(&w, &h));
     if (air_busy())
         cJSON_AddStringToObject(j, "note", "If the picture is dimmed and nothing you do changes it, the device is probably asking for a permission: such "

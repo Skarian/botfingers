@@ -12,7 +12,9 @@ uint8_t home_join(void); // returns the channel for our own network: the router'
 void home_save(const char *ssid, const char *password);
 bool home_online(void);
 int home_signal(void);
-void home_serve(void); // the picture for the home network
+const char *home_key(void); // what an agent must know to use the board
+
+void mcp_start(void); // the agent's side, on the home network
 
 extern uint8_t channel; // the one in use
 
@@ -56,10 +58,11 @@ void touch_forget(const uint8_t address[7]);
 
 // The devices that the agent has registered (devices.c). What went wrong, or NULL.
 void devices_start(void);
-const char *devices_register(const char *json); // the one that is here: {"name", "info", "defaultOrientation", "waitMs"}; what is left out stays
+const char *devices_register(const char *json); // the one that is here: {"name", "info", "default_orientation", "wait_ms"}; what is left out stays
 const char *devices_connect(const char *name);
 const char *devices_remove(const char *name);
 char *devices_list(void); // JSON, to be freed
+bool devices_here(const char **orientation); // whether one that is registered is connected; which way round it is
 const char *devices_orientation(const char *name); // until the mirroring ends, instead of the default
 #define WAIT_MOST 15000 // ms
 int devices_wait(const char *line); // from the end of this action to its picture, in ms

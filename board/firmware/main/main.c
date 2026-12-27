@@ -123,7 +123,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_disable_pmf_config(WIFI_IF_AP));
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20));
     if (online) {
-        home_serve();
+        mcp_start();
         air_start();
     }
 

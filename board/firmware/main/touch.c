@@ -296,12 +296,12 @@ int touch_held(void) { return held; }
 
 const char *touch_do(const char *line) {
     if (!strncmp(line, "orientation ", 12)) return devices_orientation(line + 12);
-    if (phone < 0) return "no device is connected over Bluetooth";
+    if (phone < 0) return "no device is connected over Bluetooth. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
     int turn;
     const char *stranger = devices_turn(&turn);
     if (stranger) return stranger;
     size_t width, height;
-    if (!screen_size(&width, &height)) return "no picture yet";
+    if (!screen_size(&width, &height)) return "the device does not mirror its screen. Nothing was sent.\nNEXT: Call connect: it says what the user must do.";
     xSemaphoreTake(one, portMAX_DELAY);
     const char *wrong = hands_start(line, width, height, turn);
     // A report that waits for the decoder comes too late, and Android sees a finger that stands still.
@@ -309,7 +309,7 @@ const char *touch_do(const char *line) {
     vTaskPrioritySet(NULL, PRIORITY);
     places = ble_hs_hci_get_avail_pkts();
     held = 0;
-    if (!wrong && !quick()) wrong = "nothing was touched: the Bluetooth link is too slow just now. Try again; if it stays so, the device is too far from the board";
+    if (!wrong && !quick()) wrong = "nothing was touched: the Bluetooth link is too slow just now.\nNEXT: Try again. If it stays so, ask the user to bring the device closer to the board.";
     int64_t start = esp_timer_get_time();
     delivered = longest = 0;
     uint32_t last = 0;
@@ -319,7 +319,7 @@ const char *touch_do(const char *line) {
         if (early > 0) vTaskDelay(pdMS_TO_TICKS((early + 999) / 1000));
         else if (early < -20000) start -= early; // the link held it up: go on at the right pace from here
         if (!send(&r, SEND_MS)) {
-            wrong = "the Bluetooth link broke off in the middle: look at the screen before you go on";
+            wrong = "the Bluetooth link broke off in the middle of the action.\nNEXT: Take a screenshot before you go on.";
             let_go(r);
         }
         int more = before ? (delivered - before) / 1000 - (int)(r.at - last) : 0;
